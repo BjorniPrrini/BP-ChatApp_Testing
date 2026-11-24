@@ -179,4 +179,92 @@ public class BlockedUserServiceImplTest {
 
         verify(blockedUserRepository).deleteByBlockerIdAndBlockedId(user, target);
     }
+
+    //Method: isBlocked
+
+    @Test
+    void isBlocked_throws_when_blocker_not_found(){
+        Long userId = user.getId();
+        Long targetId = target.getId();
+
+        when(userRepository.findById(userId)).thenReturn(Optional.empty());
+
+        ResourceNotFoundException exception = assertThrows(ResourceNotFoundException.class, () -> blockedUserService.isBlocked(userId, targetId));
+
+        assertEquals("User not found", exception.getMessage());
+
+        verify(userRepository, never()).findById(targetId);
+        verify(blockedUserRepository, never()).existsByBlockerIdAndBlockedId(user, target);
+        verify(blockedUserRepository, never()).existsByBlockerIdAndBlockedId(target, user);
+    }
+
+    @Test
+    void isBlocked_throws_when_blocked_not_found(){
+        Long userId = user.getId();
+        Long targetId = target.getId();
+
+        when(userRepository.findById(userId)).thenReturn(Optional.of(user));
+        when(userRepository.findById(targetId)).thenReturn(Optional.empty());
+
+        ResourceNotFoundException exception = assertThrows(ResourceNotFoundException.class, () -> blockedUserService.isBlocked(userId, targetId));
+
+        assertEquals("User not found", exception.getMessage());
+
+        verify(userRepository).findById(targetId);
+        verify(blockedUserRepository, never()).existsByBlockerIdAndBlockedId(user, target);
+        verify(blockedUserRepository, never()).existsByBlockerIdAndBlockedId(target, user);
+    }
+
+    @Test
+    void isBlocked_true_when_user_blocked_target(){
+        Long userId = user.getId();
+        Long targetId = target.getId();
+
+        when(userRepository.findById(userId)).thenReturn(Optional.of(user));
+        when(userRepository.findById(targetId)).thenReturn(Optional.of(target));
+        when(blockedUserRepository.existsByBlockerIdAndBlockedId(user, target)).thenReturn(true);
+
+        boolean result = blockedUserService.isBlocked(userId, targetId);
+
+        assertTrue(result);
+
+        verify(blockedUserRepository).existsByBlockerIdAndBlockedId(user, target);
+        verify(blockedUserRepository, never()).existsByBlockerIdAndBlockedId(target, user);
+    }
+
+    @Test
+    void isBlocked_true_when_only_target_blocked_user(){
+        Long userId = user.getId();
+        Long targetId = target.getId();
+
+        when(userRepository.findById(userId)).thenReturn(Optional.of(user));
+        when(userRepository.findById(targetId)).thenReturn(Optional.of(target));
+        when(blockedUserRepository.existsByBlockerIdAndBlockedId(user, target)).thenReturn(false);
+        when(blockedUserRepository.existsByBlockerIdAndBlockedId(target, user)).thenReturn(true);
+
+        boolean result = blockedUserService.isBlocked(userId, targetId);
+
+        assertTrue(result);
+
+        verify(blockedUserRepository).existsByBlockerIdAndBlockedId(target, user);
+        verify(blockedUserRepository).existsByBlockerIdAndBlockedId(user, target);
+    }
+
+    @Test
+    void isBlocked_false_when_neither_blocked(){
+        Long userId = user.getId();
+        Long targetId = target.getId();
+
+        when(userRepository.findById(userId)).thenReturn(Optional.of(user));
+        when(userRepository.findById(targetId)).thenReturn(Optional.of(target));
+        when(blockedUserRepository.existsByBlockerIdAndBlockedId(user, target)).thenReturn(false);
+        when(blockedUserRepository.existsByBlockerIdAndBlockedId(target, user)).thenReturn(false);
+
+        boolean result = blockedUserService.isBlocked(userId, targetId);
+
+        assertFalse(result);
+
+        verify(blockedUserRepository).existsByBlockerIdAndBlockedId(user, target);
+        verify(blockedUserRepository).existsByBlockerIdAndBlockedId(target, user);
+    }
 }
