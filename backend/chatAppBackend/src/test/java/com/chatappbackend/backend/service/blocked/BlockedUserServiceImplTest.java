@@ -48,6 +48,8 @@ public class BlockedUserServiceImplTest {
         target.setName("Target");
     }
 
+    //Method: blockUser
+
     @Test
     void blockUser_throws_when_blocker_not_found(){
         Long userId = user.getId();
@@ -113,5 +115,68 @@ public class BlockedUserServiceImplTest {
         assertEquals(user, saved.getBlockerId());
         assertEquals(target, saved.getBlockedId());
         assertNotNull(saved.getBlockedAt());
+    }
+
+    //Method: unblockUser
+
+    @Test
+    void unblockUser_throws_when_blocker_not_found(){
+        Long userId = user.getId();
+        Long targetId = target.getId();
+
+        when(userRepository.findById(userId)).thenReturn(Optional.empty());
+
+        ResourceNotFoundException exception = assertThrows(ResourceNotFoundException.class, () -> blockedUserService.unblockUser(userId, targetId));
+
+        assertEquals("User not found", exception.getMessage());
+
+        verify(userRepository, never()).findById(targetId);
+        verify(blockedUserRepository, never()).deleteByBlockerIdAndBlockedId(user, target);
+    }
+
+    @Test
+    void unblockUser_throws_when_blocked_not_found(){
+        Long userId = user.getId();
+        Long targetId = target.getId();
+
+        when(userRepository.findById(userId)).thenReturn(Optional.of(user));
+        when(userRepository.findById(targetId)).thenReturn(Optional.empty());
+
+        ResourceNotFoundException exception = assertThrows(ResourceNotFoundException.class, () -> blockedUserService.unblockUser(userId, targetId));
+
+        assertEquals("User not found", exception.getMessage());
+
+        verify(userRepository).findById(targetId);
+        verify(blockedUserRepository, never()).deleteByBlockerIdAndBlockedId(user, target);
+    }
+
+    @Test
+    void unblockUser_throws_when_not_blocked(){
+        Long userId = user.getId();
+        Long targetId = target.getId();
+
+        when(userRepository.findById(userId)).thenReturn(Optional.of(user));
+        when(userRepository.findById(targetId)).thenReturn(Optional.of(target));
+        when(blockedUserRepository.existsByBlockerIdAndBlockedId(user, target)).thenReturn(false);
+
+        BadRequestException exception = assertThrows(BadRequestException.class, () -> blockedUserService.unblockUser(userId, targetId));
+
+        assertEquals("User is not blocked", exception.getMessage());
+
+        verify(blockedUserRepository, never()).deleteByBlockerIdAndBlockedId(user, target);
+    }
+
+    @Test
+    void unblockUser_unblock_successfully(){
+        Long userId = user.getId();
+        Long targetId = target.getId();
+
+        when(userRepository.findById(userId)).thenReturn(Optional.of(user));
+        when(userRepository.findById(targetId)).thenReturn(Optional.of(target));
+        when(blockedUserRepository.existsByBlockerIdAndBlockedId(user, target)).thenReturn(true);
+
+        blockedUserService.unblockUser(userId, targetId);
+
+        verify(blockedUserRepository).deleteByBlockerIdAndBlockedId(user, target);
     }
 }
