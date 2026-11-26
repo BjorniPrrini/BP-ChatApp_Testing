@@ -28,9 +28,12 @@ import static org.mockito.Mockito.*;
 
 @ExtendWith(MockitoExtension.class)
 public class BlockedUserServiceImplTest {
-    @Mock private UserRepository userRepository;
-    @Mock private BlockedUserRepository blockedUserRepository;
-    @Mock private UserMapper userMapper;
+    @Mock
+    private UserRepository userRepository;
+    @Mock
+    private BlockedUserRepository blockedUserRepository;
+    @Mock
+    private UserMapper userMapper;
 
     private BlockedUserServiceImpl blockedUserService;
     private User user;
