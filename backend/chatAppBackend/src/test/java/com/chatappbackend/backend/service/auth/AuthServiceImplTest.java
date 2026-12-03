@@ -2,6 +2,7 @@ package com.chatappbackend.backend.service.auth;
 
 import com.chatappbackend.backend.dto.auth.AuthResponseDTO;
 import com.chatappbackend.backend.dto.auth.LoginRequestDTO;
+import com.chatappbackend.backend.dto.auth.RegisterRequestDTO;
 import com.chatappbackend.backend.entity.User;
 import com.chatappbackend.backend.exception.BadRequestException;
 import com.chatappbackend.backend.exception.ResourceNotFoundException;
@@ -13,6 +14,8 @@ import com.chatappbackend.backend.util.JwtUtil;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
+import org.mockito.Captor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.mail.javamail.JavaMailSender;
@@ -41,6 +44,10 @@ public class AuthServiceImplTest {
     private AuthServiceImpl authService;
     User user;
     LoginRequestDTO loginRequest;
+    RegisterRequestDTO registerRequest;
+
+    @Captor
+    private ArgumentCaptor<User> userCaptor;
 
     @BeforeEach
     void setUp(){
@@ -55,6 +62,15 @@ public class AuthServiceImplTest {
         loginRequest = new LoginRequestDTO();
         loginRequest.setEmail(user.getEmail());
         loginRequest.setPassword("password");
+
+        registerRequest = new RegisterRequestDTO();
+        registerRequest.setName("Name");
+        registerRequest.setSurname("Surname");
+        registerRequest.setNickname("Nickname");
+        registerRequest.setEmail(user.getEmail());
+        registerRequest.setPassword("password");
+        registerRequest.setConfirmPassword("password");
+        registerRequest.setPhoneNumber("1234567890");
     }
 
     //Method: login
@@ -115,5 +131,78 @@ public class AuthServiceImplTest {
 
         verify(jwtUtil).generateToken(userId);
         verify(authMapper).toAuthResponseDTO(user, mockToken);
+    }
+
+    //Method: register
+
+    @Test
+    void register_throws_email_already_exists(){
+        String email = registerRequest.getEmail();
+
+        when(userRepository.existsByEmail(email)).thenReturn(true);
+
+        BadRequestException exception = assertThrows(BadRequestException.class, () -> authService.register(registerRequest));
+
+        assertEquals("Email already in use", exception.getMessage());
+
+        verify(passwordEncoder, never()).encode(anyString());
+        verify(userRepository, never()).save(any());
+        verify(jwtUtil, never()).generateToken(anyLong());
+        verify(authMapper, never()).toAuthResponseDTO(any(User.class), anyString());
+    }
+
+    @Test
+    void register_throws_when_passwords_do_not_match(){
+        registerRequest.setConfirmPassword("passDifferent");
+
+        String email = registerRequest.getEmail();
+
+        when(userRepository.existsByEmail(email)).thenReturn(false);
+
+        BadRequestException exception = assertThrows(BadRequestException.class, () -> authService.register(registerRequest));
+
+        assertEquals("Passwords do not match", exception.getMessage());
+
+        verify(passwordEncoder, never()).encode(anyString());
+        verify(userRepository, never()).save(any());
+        verify(jwtUtil, never()).generateToken(anyLong());
+        verify(authMapper, never()).toAuthResponseDTO(any(User.class), anyString());
+    }
+
+    @Test
+    void register_user_created_successfully(){
+        String email = registerRequest.getEmail();
+        String rawPassword = registerRequest.getPassword();
+        String hashedPassword = "hashedPassword";
+        String mockToken = "jwtToken";
+        Long userId = user.getId();
+
+        AuthResponseDTO response = new AuthResponseDTO();
+
+        when(userRepository.existsByEmail(email)).thenReturn(false);
+        when(passwordEncoder.encode(rawPassword)).thenReturn(hashedPassword);
+        when(userRepository.save(any(User.class))).thenReturn(user);
+        when(jwtUtil.generateToken(userId)).thenReturn(mockToken);
+        when(authMapper.toAuthResponseDTO(any(User.class), eq(mockToken))).thenReturn(response);
+
+        AuthResponseDTO result = authService.register(registerRequest);
+
+        assertSame(response, result);
+
+        verify(userRepository).save(userCaptor.capture());
+
+        User saved = userCaptor.getValue();
+
+        assertEquals(registerRequest.getName(), saved.getName());
+        assertEquals(registerRequest.getSurname(), saved.getSurname());
+        assertEquals(registerRequest.getNickname(), saved.getNickname());
+        assertEquals(registerRequest.getEmail(), saved.getEmail());
+        assertEquals(registerRequest.getPhoneNumber(), saved.getPhoneNumber());
+        assertEquals(hashedPassword, saved.getPasswordHash());
+        assertEquals("uploads/avatars/default-avatar.png", saved.getProfilePicture());
+        assertNotNull(saved.getCreatedAt());
+
+        verify(jwtUtil).generateToken(userId);
+        verify(authMapper).toAuthResponseDTO(saved, mockToken);
     }
 }
