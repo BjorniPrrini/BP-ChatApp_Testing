@@ -1,8 +1,7 @@
 package com.chatappbackend.backend.service.auth;
 
-import com.chatappbackend.backend.dto.auth.AuthResponseDTO;
-import com.chatappbackend.backend.dto.auth.LoginRequestDTO;
-import com.chatappbackend.backend.dto.auth.RegisterRequestDTO;
+import com.chatappbackend.backend.dto.auth.*;
+import com.chatappbackend.backend.entity.PasswordResetToken;
 import com.chatappbackend.backend.entity.User;
 import com.chatappbackend.backend.exception.BadRequestException;
 import com.chatappbackend.backend.exception.ResourceNotFoundException;
@@ -18,9 +17,12 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Captor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.mail.SimpleMailMessage;
 import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.security.crypto.password.PasswordEncoder;
 
+import java.time.LocalDateTime;
+import java.util.Objects;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -45,9 +47,14 @@ public class AuthServiceImplTest {
     User user;
     LoginRequestDTO loginRequest;
     RegisterRequestDTO registerRequest;
+    ForgotPasswordRequestDTO forgotPasswordRequest;
 
     @Captor
     private ArgumentCaptor<User> userCaptor;
+    @Captor
+    private ArgumentCaptor<PasswordResetToken> resetPasswordTokenArgumentCaptor;
+    @Captor
+    private ArgumentCaptor<SimpleMailMessage> simpleMailMessageArgumentCaptor;
 
     @BeforeEach
     void setUp(){
@@ -71,6 +78,9 @@ public class AuthServiceImplTest {
         registerRequest.setPassword("password");
         registerRequest.setConfirmPassword("password");
         registerRequest.setPhoneNumber("1234567890");
+
+        forgotPasswordRequest = new ForgotPasswordRequestDTO();
+        forgotPasswordRequest.setEmail(user.getEmail());
     }
 
     //Method: login
@@ -204,5 +214,50 @@ public class AuthServiceImplTest {
 
         verify(jwtUtil).generateToken(userId);
         verify(authMapper).toAuthResponseDTO(saved, mockToken);
+    }
+
+    //Method: forgotPassword
+
+    @Test
+    void forgotPassword_throws_user_not_found(){
+        String email = forgotPasswordRequest.getEmail();
+
+        when(userRepository.findByEmail(email)).thenReturn(Optional.empty());
+
+        ResourceNotFoundException exception = assertThrows(ResourceNotFoundException.class, () -> authService.forgotPassword(forgotPasswordRequest));
+
+        assertEquals("User not found", exception.getMessage());
+
+        verify(passwordResetTokenRepository, never()).save(any());
+        verify(javaMailSender, never()).send(any(SimpleMailMessage.class));
+    }
+
+    @Test
+    void forgotPassword_saves_token_and_sends_email_successfully(){
+        String email = forgotPasswordRequest.getEmail();
+
+        when(userRepository.findByEmail(email)).thenReturn(Optional.of(user));
+
+        LocalDateTime before = LocalDateTime.now();
+
+        authService.forgotPassword(forgotPasswordRequest);
+
+        LocalDateTime after = LocalDateTime.now();
+
+        verify(passwordResetTokenRepository).save(resetPasswordTokenArgumentCaptor.capture());
+        verify(javaMailSender).send(simpleMailMessageArgumentCaptor.capture());
+
+        PasswordResetToken capturedResetPasswordToken = resetPasswordTokenArgumentCaptor.getValue();
+        SimpleMailMessage capturedSimpleMailMessage = simpleMailMessageArgumentCaptor.getValue();
+
+        assertSame(user, capturedResetPasswordToken.getUser());
+        assertFalse(capturedResetPasswordToken.getExpiresAt().isBefore(before.plusMinutes(10)));
+        assertFalse(capturedResetPasswordToken.getExpiresAt().isAfter(after.plusMinutes(10)));
+        assertTrue(capturedResetPasswordToken.getToken().matches("\\d{6}"));
+        assertFalse(capturedResetPasswordToken.getUsed());
+
+        assertEquals(user.getEmail(), Objects.requireNonNull(capturedSimpleMailMessage.getTo())[0]);
+        assertEquals("Password reset code", capturedSimpleMailMessage.getSubject());
+        assertEquals("Your password reset code is: " + capturedResetPasswordToken.getToken() + "\nExpires in 10 minutes.", capturedSimpleMailMessage.getText());
     }
 }
