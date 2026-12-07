@@ -48,6 +48,8 @@ public class AuthServiceImplTest {
     LoginRequestDTO loginRequest;
     RegisterRequestDTO registerRequest;
     ForgotPasswordRequestDTO forgotPasswordRequest;
+    PasswordResetToken passwordResetToken;
+    ResetPasswordRequestDTO resetPasswordRequest;
 
     @Captor
     private ArgumentCaptor<User> userCaptor;
@@ -81,6 +83,18 @@ public class AuthServiceImplTest {
 
         forgotPasswordRequest = new ForgotPasswordRequestDTO();
         forgotPasswordRequest.setEmail(user.getEmail());
+
+        passwordResetToken = new PasswordResetToken();
+        passwordResetToken.setUsed(false);
+        passwordResetToken.setUser(user);
+        passwordResetToken.setToken("123456");
+        passwordResetToken.setExpiresAt(LocalDateTime.now().plusMinutes(10));
+
+        resetPasswordRequest = new ResetPasswordRequestDTO();
+        resetPasswordRequest.setConfirmPassword("password");
+        resetPasswordRequest.setEmail(user.getEmail());
+        resetPasswordRequest.setNewPassword("password");
+        resetPasswordRequest.setToken(passwordResetToken.getToken());
     }
 
     //Method: login
@@ -259,5 +273,115 @@ public class AuthServiceImplTest {
         assertEquals(user.getEmail(), Objects.requireNonNull(capturedSimpleMailMessage.getTo())[0]);
         assertEquals("Password reset code", capturedSimpleMailMessage.getSubject());
         assertEquals("Your password reset code is: " + capturedResetPasswordToken.getToken() + "\nExpires in 10 minutes.", capturedSimpleMailMessage.getText());
+    }
+
+    //Method: resetPassword
+
+    @Test
+    void resetPassword_throws_when_token_not_found(){
+        String token = resetPasswordRequest.getToken();
+
+        when(passwordResetTokenRepository.findByToken(token)).thenReturn(Optional.empty());
+
+        ResourceNotFoundException exception = assertThrows(ResourceNotFoundException.class, () -> authService.resetPassword(resetPasswordRequest));
+
+        assertEquals("Token not found", exception.getMessage());
+
+        verify(userRepository, never()).findByEmail(anyString());
+        verify(passwordEncoder, never()).encode(anyString());
+        verify(userRepository, never()).save(any(User.class));
+        verify(passwordResetTokenRepository, never()).save(any(PasswordResetToken.class));
+    }
+
+    @Test
+    void resetPassword_throws_when_token_expires(){
+        passwordResetToken.setExpiresAt(LocalDateTime.now().minusHours(1));
+
+        String token = resetPasswordRequest.getToken();
+
+        when(passwordResetTokenRepository.findByToken(token)).thenReturn(Optional.of(passwordResetToken));
+
+        BadRequestException exception = assertThrows(BadRequestException.class, () -> authService.resetPassword(resetPasswordRequest));
+
+        assertEquals("Token has expired", exception.getMessage());
+
+        verify(userRepository, never()).findByEmail(anyString());
+        verify(passwordEncoder, never()).encode(anyString());
+        verify(userRepository, never()).save(any(User.class));
+        verify(passwordResetTokenRepository, never()).save(any(PasswordResetToken.class));
+    }
+
+    @Test
+    void resetPassword_throws_when_token_has_been_used_already(){
+        passwordResetToken.setUsed(true);
+
+        String token = resetPasswordRequest.getToken();
+
+        when(passwordResetTokenRepository.findByToken(token)).thenReturn(Optional.of(passwordResetToken));
+
+        BadRequestException exception = assertThrows(BadRequestException.class, () -> authService.resetPassword(resetPasswordRequest));
+
+        assertEquals("Token has already been used before", exception.getMessage());
+
+        verify(userRepository, never()).findByEmail(anyString());
+        verify(passwordEncoder, never()).encode(anyString());
+        verify(userRepository, never()).save(any(User.class));
+        verify(passwordResetTokenRepository, never()).save(any(PasswordResetToken.class));
+    }
+
+    @Test
+    void resetPassword_throws_when_confirmPassword_mismatches_newPassword(){
+        resetPasswordRequest.setNewPassword("password");
+        resetPasswordRequest.setConfirmPassword("diffPassword");
+
+        String token = resetPasswordRequest.getToken();
+
+        when(passwordResetTokenRepository.findByToken(token)).thenReturn(Optional.of(passwordResetToken));
+
+        BadRequestException exception = assertThrows(BadRequestException.class, () -> authService.resetPassword(resetPasswordRequest));
+
+        assertEquals("Confirm password is different from ney password", exception.getMessage());
+
+        verify(userRepository, never()).findByEmail(anyString());
+        verify(passwordEncoder, never()).encode(anyString());
+        verify(userRepository, never()).save(any(User.class));
+        verify(passwordResetTokenRepository, never()).save(any(PasswordResetToken.class));
+    }
+
+    @Test
+    void resetPassword_throws_when_user_not_found(){
+        String token = resetPasswordRequest.getToken();
+        String email = resetPasswordRequest.getEmail();
+
+        when(passwordResetTokenRepository.findByToken(token)).thenReturn(Optional.of(passwordResetToken));
+        when(userRepository.findByEmail(email)).thenReturn(Optional.empty());
+
+        ResourceNotFoundException exception = assertThrows(ResourceNotFoundException.class, () -> authService.resetPassword(resetPasswordRequest));
+
+        assertEquals("User not found", exception.getMessage());
+
+        verify(passwordEncoder, never()).encode(anyString());
+        verify(userRepository, never()).save(any(User.class));
+        verify(passwordResetTokenRepository, never()).save(any(PasswordResetToken.class));
+    }
+
+    @Test
+    void resetPassword_resets_password_successfully(){
+        String token = resetPasswordRequest.getToken();
+        String email = resetPasswordRequest.getEmail();
+        String rawPassword = resetPasswordRequest.getNewPassword();
+        String hashedPassword = "hashedPassword";
+
+        when(passwordResetTokenRepository.findByToken(token)).thenReturn(Optional.of(passwordResetToken));
+        when(userRepository.findByEmail(email)).thenReturn(Optional.of(user));
+        when(passwordEncoder.encode(rawPassword)).thenReturn(hashedPassword);
+
+        authService.resetPassword(resetPasswordRequest);
+
+        assertEquals(hashedPassword, user.getPasswordHash());
+        assertTrue(passwordResetToken.getUsed());
+
+        verify(userRepository).save(user);
+        verify(passwordResetTokenRepository).save(passwordResetToken);
     }
 }
