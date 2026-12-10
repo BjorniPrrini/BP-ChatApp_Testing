@@ -1,5 +1,6 @@
 package com.chatappbackend.backend.service.friend;
 
+import com.chatappbackend.backend.dto.friend.FriendResponseDTO;
 import com.chatappbackend.backend.entity.FriendRequest;
 import com.chatappbackend.backend.entity.User;
 import com.chatappbackend.backend.exception.BadRequestException;
@@ -19,6 +20,8 @@ import org.mockito.Captor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -43,6 +46,7 @@ public class FriendRequestServiceImplTest {
     User sender;
     User receiver;
     FriendRequest friendRequest;
+    List<FriendRequest> friendRequestList;
 
     @Captor
     private ArgumentCaptor<FriendRequest> friendRequestArgumentCaptor;
@@ -62,6 +66,8 @@ public class FriendRequestServiceImplTest {
         receiver.setSurname("ReceiverSurname");
 
         friendRequest = new FriendRequest();
+
+        friendRequestList = new ArrayList<>();
     }
 
     //Method: sendFriendRequest
@@ -341,5 +347,50 @@ public class FriendRequestServiceImplTest {
         verify(friendRequestRepository).delete(friendRequest);
         verify(friendRequestRepository).findBySenderIdAndReceiverId(senderId, receiverId);
         verify(notificationService).notifyUser(senderId, "FRIEND_REQUEST_REJECTED", "Friend request rejected", receiver.getName() + " " + receiver.getSurname() + " rejected your friend request");
+    }
+
+    //Method: getFriendRequests
+
+    @Test
+    void getFriendRequests_returns_empty_list_when_no_pending_requests(){
+        Long userId = sender.getId();
+        String status = "pending";
+
+        when(friendRequestRepository.findByReceiverIdAndStatus(userId, status)).thenReturn(friendRequestList);
+
+        List<FriendResponseDTO> response = friendRequestService.getFriendRequests(userId);
+
+        assertEquals(0, response.size());
+
+        verify(friendRequestRepository).findByReceiverIdAndStatus(userId, status);
+        verify(friendRequestMapper, never()).toFriendResponseDTO(any(FriendRequest.class), anyLong());
+    }
+
+    @Test
+    void getFriendRequests_returns_mapped_DTOs_for_pending_requests(){
+        Long userId = receiver.getId();
+        String status = "pending";
+
+        FriendRequest request1 = mock(FriendRequest.class);
+        FriendRequest request2 = mock(FriendRequest.class);
+        FriendRequest request3 = mock(FriendRequest.class);
+
+        FriendResponseDTO dto1 = mock(FriendResponseDTO.class);
+        FriendResponseDTO dto2 = mock(FriendResponseDTO.class);
+        FriendResponseDTO dto3 = mock(FriendResponseDTO.class);
+
+        when(friendRequestRepository.findByReceiverIdAndStatus(userId, status)).thenReturn(List.of(request1, request2, request3));
+        when(friendRequestMapper.toFriendResponseDTO(request1, userId)).thenReturn(dto1);
+        when(friendRequestMapper.toFriendResponseDTO(request2, userId)).thenReturn(dto2);
+        when(friendRequestMapper.toFriendResponseDTO(request3, userId)).thenReturn(dto3);
+
+        List<FriendResponseDTO> response = friendRequestService.getFriendRequests(userId);
+
+        assertEquals(List.of(dto1, dto2, dto3), response);
+
+        verify(friendRequestRepository).findByReceiverIdAndStatus(userId, status);
+        verify(friendRequestMapper).toFriendResponseDTO(request1, userId);
+        verify(friendRequestMapper).toFriendResponseDTO(request2, userId);
+        verify(friendRequestMapper).toFriendResponseDTO(request3, userId);
     }
 }
