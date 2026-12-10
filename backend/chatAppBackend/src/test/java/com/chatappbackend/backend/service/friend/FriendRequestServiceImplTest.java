@@ -288,4 +288,58 @@ public class FriendRequestServiceImplTest {
         assertSame(friendRequest, result);
         assertEquals("accepted", result.getStatus());
     }
+
+    //Method: rejectFriendRequest
+
+    @Test
+    void rejectFriendRequest_throws_when_friendRequest_not_found(){
+        Long senderId = sender.getId();
+        Long receiverId = receiver.getId();
+
+        when(friendRequestRepository.findBySenderIdAndReceiverId(senderId, receiverId)).thenReturn(Optional.empty());
+
+        ResourceNotFoundException exception = assertThrows(ResourceNotFoundException.class, () -> friendRequestService.rejectFriendRequest(receiverId, senderId));
+
+        assertEquals("Friend request not found", exception.getMessage());
+
+        verify(friendRequestRepository).findBySenderIdAndReceiverId(senderId, receiverId);
+        verify(friendRequestRepository, never()).delete(any(FriendRequest.class));
+        verify(notificationService, never()).notifyUser(anyLong(), anyString(), anyString(), anyString());
+    }
+
+    @Test
+    void rejectFriendRequest_throws_when_friendRequest_status_is_accepted(){
+        friendRequest.setStatus("accepted");
+
+        Long senderId = sender.getId();
+        Long receiverId = receiver.getId();
+
+        when(friendRequestRepository.findBySenderIdAndReceiverId(senderId, receiverId)).thenReturn(Optional.of(friendRequest));
+
+        BadRequestException exception = assertThrows(BadRequestException.class, () -> friendRequestService.rejectFriendRequest(receiverId, senderId));
+
+        assertEquals("Already accepted", exception.getMessage());
+
+        verify(friendRequestRepository).findBySenderIdAndReceiverId(senderId, receiverId);
+        verify(friendRequestRepository, never()).delete(any(FriendRequest.class));
+        verify(notificationService, never()).notifyUser(anyLong(), anyString(), anyString(), anyString());
+    }
+
+    @Test
+    void rejectFriendRequest_deletes_request_and_notifies_sender_successfully(){
+        friendRequest.setSender(sender);
+        friendRequest.setReceiver(receiver);
+        friendRequest.setStatus("pending");
+
+        Long senderId = sender.getId();
+        Long receiverId = receiver.getId();
+
+        when(friendRequestRepository.findBySenderIdAndReceiverId(senderId, receiverId)).thenReturn(Optional.of(friendRequest));
+
+        friendRequestService.rejectFriendRequest(receiverId, senderId);
+
+        verify(friendRequestRepository).delete(friendRequest);
+        verify(friendRequestRepository).findBySenderIdAndReceiverId(senderId, receiverId);
+        verify(notificationService).notifyUser(senderId, "FRIEND_REQUEST_REJECTED", "Friend request rejected", receiver.getName() + " " + receiver.getSurname() + " rejected your friend request");
+    }
 }
