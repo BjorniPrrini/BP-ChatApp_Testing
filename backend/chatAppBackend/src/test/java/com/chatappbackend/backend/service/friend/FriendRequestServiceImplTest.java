@@ -393,4 +393,148 @@ public class FriendRequestServiceImplTest {
         verify(friendRequestMapper).toFriendResponseDTO(request2, userId);
         verify(friendRequestMapper).toFriendResponseDTO(request3, userId);
     }
+
+    //Method: getFriends
+
+    @Test
+    void getFriends_returns_empty_list_when_no_friendships(){
+        Long userId = sender.getId();
+
+        when(friendRequestRepository.findAcceptedFriendships(userId)).thenReturn(friendRequestList);
+
+        List<FriendResponseDTO> response = friendRequestService.getFriends(userId);
+
+        assertEquals(0, response.size());
+
+        verify(friendRequestRepository).findAcceptedFriendships(userId);
+        verifyNoInteractions(friendRequestMapper, blockedUserService);
+    }
+
+    @Test
+    void getFriends_returns_friend_when_user_is_sender(){
+        Long userId = sender.getId();
+
+        FriendRequest friendRequest1 = new FriendRequest();
+        friendRequest1.setSender(sender);
+        friendRequest1.setReceiver(receiver);
+
+        FriendResponseDTO friendResponseDTO = new FriendResponseDTO();
+        friendResponseDTO.setSenderId(userId);
+        friendResponseDTO.setReceiverId(receiver.getId());
+
+        friendRequestList.add(friendRequest1);
+
+        when(friendRequestRepository.findAcceptedFriendships(userId)).thenReturn(friendRequestList);
+        when(friendRequestMapper.toFriendResponseDTO(friendRequest1, userId)).thenReturn(friendResponseDTO);
+        when(blockedUserService.isBlocked(userId, friendResponseDTO.getReceiverId())).thenReturn(false);
+
+        List<FriendResponseDTO> response = friendRequestService.getFriends(userId);
+
+        assertEquals(1, response.size());
+        assertSame(friendResponseDTO, response.getFirst());
+
+        verify(friendRequestRepository).findAcceptedFriendships(userId);
+        verify(friendRequestMapper).toFriendResponseDTO(friendRequest1, userId);
+        verify(blockedUserService).isBlocked(userId, receiver.getId());
+    }
+
+    @Test
+    void getFriends_returns_friend_when_user_is_receiver(){
+        Long userId = receiver.getId();
+
+        FriendRequest friendRequest1 = new FriendRequest();
+        friendRequest1.setSender(sender);
+        friendRequest1.setReceiver(receiver);
+
+        FriendResponseDTO friendResponseDTO = new FriendResponseDTO();
+        friendResponseDTO.setSenderId(sender.getId());
+        friendResponseDTO.setReceiverId(userId);
+
+        friendRequestList.add(friendRequest1);
+
+        when(friendRequestRepository.findAcceptedFriendships(userId)).thenReturn(friendRequestList);
+        when(friendRequestMapper.toFriendResponseDTO(friendRequest1, userId)).thenReturn(friendResponseDTO);
+        when(blockedUserService.isBlocked(userId, friendResponseDTO.getSenderId())).thenReturn(false);
+
+        List<FriendResponseDTO> response = friendRequestService.getFriends(userId);
+
+        assertEquals(1, response.size());
+        assertSame(friendResponseDTO, response.getFirst());
+
+        verify(friendRequestRepository).findAcceptedFriendships(userId);
+        verify(friendRequestMapper).toFriendResponseDTO(friendRequest1, userId);
+        verify(blockedUserService).isBlocked(userId, sender.getId());
+    }
+
+    @Test
+    void getFriends_excludes_blocked_friends(){
+        Long userId = sender.getId();
+
+        FriendRequest friendRequest1 = new FriendRequest();
+        friendRequest1.setSender(sender);
+        friendRequest1.setReceiver(receiver);
+
+        FriendResponseDTO friendResponseDTO = new FriendResponseDTO();
+        friendResponseDTO.setSenderId(userId);
+        friendResponseDTO.setReceiverId(receiver.getId());
+
+        friendRequestList.add(friendRequest1);
+
+        when(friendRequestRepository.findAcceptedFriendships(userId)).thenReturn(friendRequestList);
+        when(friendRequestMapper.toFriendResponseDTO(friendRequest1, userId)).thenReturn(friendResponseDTO);
+        when(blockedUserService.isBlocked(userId, friendResponseDTO.getReceiverId())).thenReturn(true);
+
+        List<FriendResponseDTO> response = friendRequestService.getFriends(userId);
+
+        assertEquals(0, response.size());
+
+        verify(friendRequestRepository).findAcceptedFriendships(userId);
+        verify(friendRequestMapper).toFriendResponseDTO(friendRequest1, userId);
+        verify(blockedUserService).isBlocked(userId, receiver.getId());
+    }
+
+    @Test
+    void getFriends_keeps_unblocked_friends_when_some_are_blocked(){
+        Long userId = sender.getId();
+
+        FriendRequest friendRequest1 = new FriendRequest();
+        friendRequest1.setSender(sender);
+        friendRequest1.setReceiver(receiver);
+
+        User receiver2 = new User();
+        receiver2.setId(3L);
+
+        FriendRequest friendRequest2 = new FriendRequest();
+        friendRequest2.setSender(sender);
+        friendRequest2.setReceiver(receiver2);
+
+        FriendResponseDTO friendResponseDTO1 = new FriendResponseDTO();
+        friendResponseDTO1.setSenderId(userId);
+        friendResponseDTO1.setReceiverId(receiver.getId());
+
+        FriendResponseDTO friendResponseDTO2 = new FriendResponseDTO();
+        friendResponseDTO2.setSenderId(userId);
+        friendResponseDTO2.setReceiverId(receiver2.getId());
+
+        friendRequestList.add(friendRequest1);
+        friendRequestList.add(friendRequest2);
+
+        when(friendRequestRepository.findAcceptedFriendships(userId)).thenReturn(friendRequestList);
+        when(friendRequestMapper.toFriendResponseDTO(friendRequest1, userId)).thenReturn(friendResponseDTO1);
+        when(friendRequestMapper.toFriendResponseDTO(friendRequest2, userId)).thenReturn(friendResponseDTO2);
+        when(blockedUserService.isBlocked(userId, receiver.getId())).thenReturn(false);
+        when(blockedUserService.isBlocked(userId, receiver2.getId())).thenReturn(true);
+
+        List<FriendResponseDTO> response = friendRequestService.getFriends(userId);
+
+        assertEquals(1, response.size());
+        assertSame(friendResponseDTO1, response.getFirst());
+        assertFalse(response.contains(friendResponseDTO2));
+
+        verify(friendRequestRepository).findAcceptedFriendships(userId);
+        verify(friendRequestMapper).toFriendResponseDTO(friendRequest1, userId);
+        verify(friendRequestMapper).toFriendResponseDTO(friendRequest2, userId);
+        verify(blockedUserService).isBlocked(userId, receiver.getId());
+        verify(blockedUserService).isBlocked(userId, receiver2.getId());
+    }
 }
