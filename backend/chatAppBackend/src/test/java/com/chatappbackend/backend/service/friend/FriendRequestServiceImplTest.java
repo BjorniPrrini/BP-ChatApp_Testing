@@ -810,4 +810,36 @@ public class FriendRequestServiceImplTest {
         verify(friendRequestRepository).findBySenderIdAndStatus(userId, status);
         verify(friendRequestMapper).toFriendResponseDTO(friendRequestList.getFirst(), userId);
     }
+
+    //Method: removeFriend
+
+    @Test
+    void removeFriend_throws_when_friendship_not_found(){
+        Long userId = sender.getId();
+        Long friendId = receiver.getId();
+
+        when(friendRequestRepository.findAcceptedFriendship(userId, friendId)).thenReturn(Optional.empty());
+
+        ResourceNotFoundException exception = assertThrows(ResourceNotFoundException.class, () -> friendRequestService.removeFriend(userId, friendId));
+
+        assertEquals("Friendship not found", exception.getMessage());
+
+        verify(friendRequestRepository).findAcceptedFriendship(userId, friendId);
+        verify(friendRequestRepository, never()).delete(any(FriendRequest.class));
+    }
+
+    @Test
+    void removeFriend_deletes_friendship_successfully(){
+        Long userId = sender.getId();
+        Long friendId = receiver.getId();
+
+        FriendRequest friendship = createFriendship(sender, receiver);
+
+        when(friendRequestRepository.findAcceptedFriendship(userId, friendId)).thenReturn(Optional.of(friendship));
+
+        friendRequestService.removeFriend(userId, friendId);
+
+        verify(friendRequestRepository).findAcceptedFriendship(userId, friendId);
+        verify(friendRequestRepository).delete(friendship);
+    }
 }
