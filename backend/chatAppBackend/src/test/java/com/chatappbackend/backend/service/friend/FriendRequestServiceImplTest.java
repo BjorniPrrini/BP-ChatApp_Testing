@@ -768,4 +768,46 @@ public class FriendRequestServiceImplTest {
 
         return friendship;
     }
+
+    //Method: getSentRequests
+
+    @Test
+    void getSentRequests_returns_empty_list_when_no_pending_requests(){
+        Long userId = sender.getId();
+        String status = "pending";
+
+        when(friendRequestRepository.findBySenderIdAndStatus(userId, status)).thenReturn(friendRequestList);
+
+        List<FriendResponseDTO> friendRequests = friendRequestService.getSentRequests(userId);
+
+        assertTrue(friendRequests.isEmpty());
+
+        verify(friendRequestRepository).findBySenderIdAndStatus(userId, status);
+        verifyNoInteractions(friendRequestMapper);
+    }
+
+    @Test
+    void getSentRequests_returns_mapped_DTOs_for_pending_requests(){
+        Long userId = sender.getId();
+        String status = "pending";
+
+        friendRequestList.add(createFriendship(sender, receiver));
+        friendRequestList.getFirst().setStatus("pending");
+
+        FriendResponseDTO responseDTO = new FriendResponseDTO();
+
+        responseDTO.setSenderId(userId);
+        responseDTO.setReceiverId(receiver.getId());
+
+        when(friendRequestRepository.findBySenderIdAndStatus(userId, status)).thenReturn(friendRequestList);
+        when(friendRequestMapper.toFriendResponseDTO(friendRequestList.getFirst(), userId)).thenReturn(responseDTO);
+
+        List<FriendResponseDTO> friendRequests = friendRequestService.getSentRequests(userId);
+
+        assertEquals(1, friendRequests.size());
+        assertSame(responseDTO, friendRequests.getFirst());
+
+        verify(friendRequestRepository).findBySenderIdAndStatus(userId, status);
+        verify(friendRequestMapper).toFriendResponseDTO(friendRequestList.getFirst(), userId);
+    }
 }
