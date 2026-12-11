@@ -20,9 +20,7 @@ import org.mockito.Captor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
-import java.util.ArrayList;
-import java.util.List;
-import java.util.Optional;
+import java.util.*;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -47,6 +45,10 @@ public class FriendRequestServiceImplTest {
     User receiver;
     FriendRequest friendRequest;
     List<FriendRequest> friendRequestList;
+    Set<Long> visitedFriends;
+    User friendOfFriend;
+    User anotherFriendOfFriend;
+    User secondFriend;
 
     @Captor
     private ArgumentCaptor<FriendRequest> friendRequestArgumentCaptor;
@@ -68,6 +70,17 @@ public class FriendRequestServiceImplTest {
         friendRequest = new FriendRequest();
 
         friendRequestList = new ArrayList<>();
+
+        visitedFriends = new HashSet<>();
+
+        friendOfFriend = new User();
+        friendOfFriend.setId(3L);
+
+        anotherFriendOfFriend = new User();
+        anotherFriendOfFriend.setId(4L);
+
+        secondFriend = new User();
+        secondFriend.setId(5L);
     }
 
     //Method: sendFriendRequest
@@ -536,5 +549,223 @@ public class FriendRequestServiceImplTest {
         verify(friendRequestMapper).toFriendResponseDTO(friendRequest2, userId);
         verify(blockedUserService).isBlocked(userId, receiver.getId());
         verify(blockedUserService).isBlocked(userId, receiver2.getId());
+    }
+
+    //Method: getSuggestedFriends
+
+    @Test
+    void getSuggestedFriends_returns_empty_list_when_no_friends_of_friends(){
+        Long userId = sender.getId();
+
+        visitedFriends.add(userId);
+
+        List<FriendRequest> myFriendships = new ArrayList<>();
+        List<FriendRequest> suggestionFriends = new ArrayList<>();
+        Set<Long> suggestedIds = new HashSet<>();
+        List<User> suggestedUsers = new ArrayList<>();
+
+        when(friendRequestRepository.findAcceptedFriendships(userId)).thenReturn(myFriendships);
+        when(friendRequestRepository.findAcceptedFriendshipsForUsers(visitedFriends)).thenReturn(suggestionFriends);
+        when(userRepository.findAllById(suggestedIds)).thenReturn(suggestedUsers);
+
+        List<FriendResponseDTO> suggestedFriends = friendRequestService.getSuggestedFriends(userId);
+
+        assertTrue(suggestedFriends.isEmpty());
+
+        verify(friendRequestRepository).findAcceptedFriendships(userId);
+        verify(friendRequestRepository).findAcceptedFriendshipsForUsers(visitedFriends);
+        verify(userRepository).findAllById(suggestedIds);
+        verifyNoInteractions(userMapper);
+    }
+
+    @Test
+    void getSuggestedFriends_collects_friend_ids_when_user_is_sender_of_friendship(){
+        Long userId = sender.getId();
+
+        visitedFriends.addAll(List.of(userId, receiver.getId()));
+
+        Set<Long> suggestedIds = new HashSet<>();
+
+        when(friendRequestRepository.findAcceptedFriendships(userId)).thenReturn(List.of(createFriendship(sender, receiver)));
+        when(friendRequestRepository.findAcceptedFriendshipsForUsers(visitedFriends)).thenReturn(new ArrayList<>());
+        when(userRepository.findAllById(suggestedIds)).thenReturn(new ArrayList<>());
+
+        List<FriendResponseDTO> suggestedFriends = friendRequestService.getSuggestedFriends(userId);
+
+        assertTrue(suggestedFriends.isEmpty());
+
+        verify(friendRequestRepository).findAcceptedFriendships(userId);
+        verify(friendRequestRepository).findAcceptedFriendshipsForUsers(visitedFriends);
+        verify(userRepository).findAllById(suggestedIds);
+        verifyNoInteractions(userMapper);
+    }
+
+    @Test
+    void getSuggestedFriends_collects_friend_ids_when_user_is_receiver_of_friendship(){
+        Long userId = receiver.getId();
+
+        visitedFriends.addAll(List.of(sender.getId(), userId));
+
+        Set<Long> suggestedIds = new HashSet<>();
+
+        when(friendRequestRepository.findAcceptedFriendships(userId)).thenReturn(List.of(createFriendship(sender, receiver)));
+        when(friendRequestRepository.findAcceptedFriendshipsForUsers(visitedFriends)).thenReturn(new ArrayList<>());
+        when(userRepository.findAllById(suggestedIds)).thenReturn(new ArrayList<>());
+
+        List<FriendResponseDTO> suggestedFriends = friendRequestService.getSuggestedFriends(userId);
+
+        assertTrue(suggestedFriends.isEmpty());
+
+        verify(friendRequestRepository).findAcceptedFriendships(userId);
+        verify(friendRequestRepository).findAcceptedFriendshipsForUsers(visitedFriends);
+        verify(userRepository).findAllById(suggestedIds);
+        verifyNoInteractions(userMapper);
+    }
+
+    @Test
+    void getSuggestedFriends_suggests_sender_when_sender_not_visited(){
+        Long userId = sender.getId();
+
+        visitedFriends.addAll(List.of(userId, receiver.getId()));
+
+        Set<Long> suggestedIds = new HashSet<>(List.of(friendOfFriend.getId()));
+        FriendResponseDTO dto = new FriendResponseDTO();
+
+        when(friendRequestRepository.findAcceptedFriendships(userId)).thenReturn(List.of(createFriendship(sender, receiver)));
+        when(friendRequestRepository.findAcceptedFriendshipsForUsers(visitedFriends)).thenReturn(List.of(createFriendship(friendOfFriend, receiver)));
+        when(userRepository.findAllById(suggestedIds)).thenReturn(List.of(friendOfFriend));
+        when(userMapper.toFriendResponseDTO(friendOfFriend)).thenReturn(dto);
+
+        List<FriendResponseDTO> suggestedFriends = friendRequestService.getSuggestedFriends(userId);
+
+        assertEquals(1, suggestedFriends.size());
+        assertSame(dto, suggestedFriends.getFirst());
+
+        verify(friendRequestRepository).findAcceptedFriendships(userId);
+        verify(friendRequestRepository).findAcceptedFriendshipsForUsers(visitedFriends);
+        verify(userRepository).findAllById(suggestedIds);
+        verify(userMapper).toFriendResponseDTO(friendOfFriend);
+    }
+
+    @Test
+    void getSuggestedFriends_suggests_receiver_when_receiver_not_visited(){
+        Long userId = sender.getId();
+
+        visitedFriends.addAll(List.of(userId, receiver.getId()));
+
+        List<FriendRequest> myFriendships = new ArrayList<>();
+        List<FriendRequest> suggestionFriends = new ArrayList<>();
+        Set<Long> suggestedIds = new HashSet<>();
+        List<User> suggestedUsers = new ArrayList<>();
+
+        myFriendships.add(createFriendship(sender, receiver));
+
+        suggestionFriends.add(createFriendship(receiver, anotherFriendOfFriend));
+
+        suggestedIds.add(4L);
+
+        suggestedUsers.add(anotherFriendOfFriend);
+
+        FriendResponseDTO dto = new FriendResponseDTO();
+
+        when(friendRequestRepository.findAcceptedFriendships(userId)).thenReturn(myFriendships);
+        when(friendRequestRepository.findAcceptedFriendshipsForUsers(visitedFriends)).thenReturn(suggestionFriends);
+        when(userRepository.findAllById(suggestedIds)).thenReturn(suggestedUsers);
+        when(userMapper.toFriendResponseDTO(anotherFriendOfFriend)).thenReturn(dto);
+
+        List<FriendResponseDTO> suggestedFriends = friendRequestService.getSuggestedFriends(userId);
+
+        assertEquals(1, suggestedFriends.size());
+        assertSame(dto, suggestedFriends.getFirst());
+
+        verify(friendRequestRepository).findAcceptedFriendships(userId);
+        verify(friendRequestRepository).findAcceptedFriendshipsForUsers(visitedFriends);
+        verify(userRepository).findAllById(suggestedIds);
+        verify(userMapper).toFriendResponseDTO(anotherFriendOfFriend);
+    }
+
+    @Test
+    void getSuggestedFriends_skips_friendship_when_both_users_already_visited(){
+        Long userId = sender.getId();
+
+        visitedFriends.addAll(List.of(userId, receiver.getId()));
+
+        Set<Long> suggestedIds = new HashSet<>();
+
+        when(friendRequestRepository.findAcceptedFriendships(userId)).thenReturn(List.of(createFriendship(sender, receiver)));
+        when(friendRequestRepository.findAcceptedFriendshipsForUsers(visitedFriends)).thenReturn(List.of(createFriendship(sender, receiver)));
+        when(userRepository.findAllById(suggestedIds)).thenReturn(new ArrayList<>());
+
+        List<FriendResponseDTO> suggestedFriends = friendRequestService.getSuggestedFriends(userId);
+
+        assertTrue(suggestedFriends.isEmpty());
+
+        verify(friendRequestRepository).findAcceptedFriendships(userId);
+        verify(friendRequestRepository).findAcceptedFriendshipsForUsers(visitedFriends);
+        verify(userRepository).findAllById(suggestedIds);
+        verifyNoInteractions(userMapper);
+    }
+
+    @Test
+    void getSuggestedFriends_does_not_duplicate_suggestions(){
+        Long userId = sender.getId();
+
+        visitedFriends.addAll(List.of(userId, receiver.getId(), secondFriend.getId()));
+
+        Set<Long> suggestedIds = new HashSet<>(List.of(friendOfFriend.getId()));
+        FriendResponseDTO dto = new FriendResponseDTO();
+
+        when(friendRequestRepository.findAcceptedFriendships(userId)).thenReturn(List.of(createFriendship(sender, receiver), createFriendship(sender, secondFriend)));
+        when(friendRequestRepository.findAcceptedFriendshipsForUsers(visitedFriends)).thenReturn(List.of(createFriendship(friendOfFriend, receiver), createFriendship(friendOfFriend, secondFriend)));
+        when(userRepository.findAllById(suggestedIds)).thenReturn(List.of(friendOfFriend));
+        when(userMapper.toFriendResponseDTO(friendOfFriend)).thenReturn(dto);
+
+        List<FriendResponseDTO> suggestedFriends = friendRequestService.getSuggestedFriends(userId);
+
+        assertEquals(1, suggestedFriends.size());
+        assertSame(dto, suggestedFriends.getFirst());
+
+        verify(friendRequestRepository).findAcceptedFriendships(userId);
+        verify(friendRequestRepository).findAcceptedFriendshipsForUsers(visitedFriends);
+        verify(userRepository).findAllById(suggestedIds);
+        verify(userMapper).toFriendResponseDTO(friendOfFriend);
+    }
+
+    @Test
+    void getSuggestedFriends_returns_mapped_DTOs_for_suggested_users(){
+        Long userId = sender.getId();
+
+        visitedFriends.addAll(List.of(userId, receiver.getId()));
+
+        Set<Long> suggestedIds = new HashSet<>(List.of(friendOfFriend.getId(), anotherFriendOfFriend.getId()));
+
+        FriendResponseDTO dto1 = mock(FriendResponseDTO.class);
+        FriendResponseDTO dto2 = mock(FriendResponseDTO.class);
+
+        when(friendRequestRepository.findAcceptedFriendships(userId)).thenReturn(List.of(createFriendship(sender, receiver)));
+        when(friendRequestRepository.findAcceptedFriendshipsForUsers(visitedFriends)).thenReturn(List.of(createFriendship(friendOfFriend, receiver), createFriendship(anotherFriendOfFriend, receiver)));
+        when(userRepository.findAllById(suggestedIds)).thenReturn(List.of(friendOfFriend, anotherFriendOfFriend));
+        when(userMapper.toFriendResponseDTO(friendOfFriend)).thenReturn(dto1);
+        when(userMapper.toFriendResponseDTO(anotherFriendOfFriend)).thenReturn(dto2);
+
+        List<FriendResponseDTO> suggestedFriends = friendRequestService.getSuggestedFriends(userId);
+
+        assertEquals(List.of(dto1, dto2), suggestedFriends);
+
+        verify(friendRequestRepository).findAcceptedFriendships(userId);
+        verify(friendRequestRepository).findAcceptedFriendshipsForUsers(visitedFriends);
+        verify(userRepository).findAllById(suggestedIds);
+        verify(userMapper).toFriendResponseDTO(friendOfFriend);
+        verify(userMapper).toFriendResponseDTO(anotherFriendOfFriend);
+    }
+
+    private FriendRequest createFriendship(User friendshipSender, User friendshipReceiver){
+        FriendRequest friendship = new FriendRequest();
+
+        friendship.setSender(friendshipSender);
+        friendship.setReceiver(friendshipReceiver);
+        friendship.setStatus("accepted");
+
+        return friendship;
     }
 }
