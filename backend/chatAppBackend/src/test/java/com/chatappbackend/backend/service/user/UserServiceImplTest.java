@@ -11,8 +11,6 @@ import com.chatappbackend.backend.repository.UserRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
-import org.mockito.ArgumentCaptor;
-import org.mockito.Captor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
@@ -40,9 +38,6 @@ public class UserServiceImplTest {
     private UserServiceImpl userService;
     User user;
     UserRequestDTO userRequestDTO;
-
-    @Captor
-    private ArgumentCaptor<User> userArgumentCaptor;
 
     @BeforeEach
     void setUp(){
