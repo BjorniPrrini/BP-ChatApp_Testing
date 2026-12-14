@@ -16,6 +16,8 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.security.crypto.password.PasswordEncoder;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -38,6 +40,7 @@ public class UserServiceImplTest {
     private UserServiceImpl userService;
     User user;
     UserRequestDTO userRequestDTO;
+    List<User> searchList;
 
     @BeforeEach
     void setUp(){
@@ -47,6 +50,8 @@ public class UserServiceImplTest {
         user.setId(1L);
 
         userRequestDTO = new UserRequestDTO();
+
+        searchList = new ArrayList<>();
     }
 
     //Method: getUserById
@@ -345,5 +350,130 @@ public class UserServiceImplTest {
         verify(userRepository).findById(userId);
         verify(userRepository).save(user);
         verify(userMapper).toUserResponseDTO(user);
+    }
+
+    //Method: searchUsers
+
+    @Test
+    void searchUsers_searches_by_email_when_search_term_contains_at(){
+        Long userId = user.getId();
+        String searchTerm = "example@email.com";
+
+        User searchedUser = new User();
+        searchedUser.setId(2L);
+
+        UserResponseDTO userResponseDTO = mock(UserResponseDTO.class);
+
+        searchList.add(searchedUser);
+
+        when(userRepository.findByEmailContainingIgnoreCase(searchTerm)).thenReturn(searchList);
+        when(userMapper.toUserResponseDTO(searchedUser)).thenReturn(userResponseDTO);
+
+        List<UserResponseDTO> resultList = userService.searchUsers(searchTerm, userId);
+
+        assertEquals(1, resultList.size());
+        assertSame(userResponseDTO, resultList.getFirst());
+
+        verify(userRepository).findByEmailContainingIgnoreCase(searchTerm);
+        verify(userRepository, never()).searchByNicknameOrName(anyString());
+        verify(userMapper).toUserResponseDTO(searchedUser);
+    }
+
+    @Test
+    void searchUsers_searches_by_nickname_or_name_when_search_term_has_no_at(){
+        Long userId = user.getId();
+        String searchTerm = "NameNickname";
+
+        User searchedUser = new User();
+        searchedUser.setId(2L);
+
+        UserResponseDTO userResponseDTO = mock(UserResponseDTO.class);
+
+        searchList.add(searchedUser);
+
+        when(userRepository.searchByNicknameOrName(searchTerm)).thenReturn(searchList);
+        when(userMapper.toUserResponseDTO(searchedUser)).thenReturn(userResponseDTO);
+
+        List<UserResponseDTO> resultList = userService.searchUsers(searchTerm, userId);
+
+        assertEquals(1, resultList.size());
+        assertSame(userResponseDTO, resultList.getFirst());
+
+        verify(userRepository, never()).findByEmailContainingIgnoreCase(anyString());
+        verify(userRepository).searchByNicknameOrName(searchTerm);
+        verify(userMapper).toUserResponseDTO(searchedUser);
+    }
+
+    @Test
+    void searchUsers_excludes_current_user_when_current_user_is_in_results(){
+        Long userId = user.getId();
+        String searchTermNameNickname = "Na";
+
+        User user1 = new User();
+        user1.setId(2L);
+
+        User user2 = new User();
+        user2.setId(userId);
+
+        User user3 = new User();
+        user3.setId(3L);
+
+        searchList.addAll(List.of(user1, user2, user3));
+
+        UserResponseDTO userResponseDTO1 = mock(UserResponseDTO.class);
+        UserResponseDTO userResponseDTO3 = mock(UserResponseDTO.class);
+
+        when(userRepository.searchByNicknameOrName(searchTermNameNickname)).thenReturn(searchList);
+        when(userMapper.toUserResponseDTO(user1)).thenReturn(userResponseDTO1);
+        when(userMapper.toUserResponseDTO(user3)).thenReturn(userResponseDTO3);
+
+        List<UserResponseDTO> resultListNameNickname = userService.searchUsers(searchTermNameNickname, userId);
+
+        assertEquals(2, resultListNameNickname.size());
+        assertSame(userResponseDTO1, resultListNameNickname.getFirst());
+        assertSame(userResponseDTO3, resultListNameNickname.get(1));
+
+        verify(userRepository, never()).findByEmailContainingIgnoreCase(anyString());
+        verify(userRepository).searchByNicknameOrName(searchTermNameNickname);
+        verify(userMapper).toUserResponseDTO(user1);
+        verify(userMapper, never()).toUserResponseDTO(user2);
+        verify(userMapper).toUserResponseDTO(user3);
+    }
+
+    @Test
+    void searchUsers_returns_empty_list_when_only_current_user_is_found(){
+        Long userId = user.getId();
+        String searchTerm = "NameNickname";
+
+        User searchedUser = new User();
+        searchedUser.setId(userId);
+
+        searchList.add(searchedUser);
+
+        when(userRepository.searchByNicknameOrName(searchTerm)).thenReturn(searchList);
+
+        List<UserResponseDTO> resultList = userService.searchUsers(searchTerm, userId);
+
+        assertTrue(resultList.isEmpty());
+
+        verify(userRepository, never()).findByEmailContainingIgnoreCase(anyString());
+        verify(userRepository).searchByNicknameOrName(searchTerm);
+        verify(userMapper, never()).toUserResponseDTO(any(User.class));
+    }
+
+    @Test
+    void searchUsers_returns_empty_list_when_no_users_found(){
+        Long userId = user.getId();
+        String searchTermNameNickname = "NameNickname";
+
+        when(userRepository.searchByNicknameOrName(searchTermNameNickname)).thenReturn(searchList);
+
+        List<UserResponseDTO> resultListNameNickname = userService.searchUsers(searchTermNameNickname, userId);
+
+        assertTrue(resultListNameNickname.isEmpty());
+
+        verify(userRepository).searchByNicknameOrName(searchTermNameNickname);
+        verify(userRepository, never()).findByEmailContainingIgnoreCase(anyString());
+        verify(userMapper, never()).toUserResponseDTO(any(User.class));
     }
 }
