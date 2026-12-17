@@ -3,6 +3,7 @@ package com.chatappbackend.backend.service.user;
 import com.chatappbackend.backend.dto.user.UserRequestDTO;
 import com.chatappbackend.backend.dto.user.UserResponseDTO;
 import com.chatappbackend.backend.entity.User;
+import com.chatappbackend.backend.exception.BadRequestException;
 import com.chatappbackend.backend.exception.ResourceNotFoundException;
 import com.chatappbackend.backend.mapper.UserMapper;
 import com.chatappbackend.backend.repository.FriendRequestRepository;
@@ -11,11 +12,18 @@ import com.chatappbackend.backend.repository.UserRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.api.io.TempDir;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
+import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.web.multipart.MultipartFile;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -41,6 +49,9 @@ public class UserServiceImplTest {
     User user;
     UserRequestDTO userRequestDTO;
     List<User> searchList;
+
+    @TempDir
+    private Path tempDir;
 
     @BeforeEach
     void setUp(){
@@ -475,5 +486,191 @@ public class UserServiceImplTest {
         verify(userRepository).searchByNicknameOrName(searchTermNameNickname);
         verify(userRepository, never()).findByEmailContainingIgnoreCase(anyString());
         verify(userMapper, never()).toUserResponseDTO(any(User.class));
+    }
+
+    //Method: updateProfilePicture
+
+    @Test
+    void updateProfilePicture_throws_when_user_not_found(){
+        Long userId = user.getId();
+
+        when(userRepository.findById(userId)).thenReturn(Optional.empty());
+
+        MultipartFile file = mock(MultipartFile.class);
+
+        ResourceNotFoundException exception = assertThrows(ResourceNotFoundException.class, () -> userService.updateProfilePicture(userId, file));
+
+        assertEquals("User not found", exception.getMessage());
+
+        verify(userRepository).findById(userId);
+        verify(userRepository, never()).save(any(User.class));
+        verify(userMapper, never()).toUserResponseDTO(any(User.class));
+    }
+
+    @Test
+    void updateProfilePicture_throws_when_filename_is_null(){
+        Long userId = user.getId();
+        MultipartFile file = mock(MultipartFile.class);
+
+        when(userRepository.findById(userId)).thenReturn(Optional.of(user));
+        when(file.getOriginalFilename()).thenReturn(null);
+
+        BadRequestException exception = assertThrows(BadRequestException.class, () -> userService.updateProfilePicture(userId, file));
+
+        assertEquals("Invalid file", exception.getMessage());
+
+        verify(userRepository).findById(userId);
+        verify(userRepository, never()).save(any(User.class));
+        verify(userMapper, never()).toUserResponseDTO(any(User.class));
+    }
+
+    @Test
+    void updateProfilePicture_throws_when_filename_is_blank(){
+        Long userId = user.getId();
+        byte[] content = "image-bytes".getBytes();
+        MockMultipartFile file = new MockMultipartFile("file", " ", "image/png", content);
+
+        when(userRepository.findById(userId)).thenReturn(Optional.of(user));
+
+        BadRequestException exception = assertThrows(BadRequestException.class, () -> userService.updateProfilePicture(userId, file));
+
+        assertEquals("Invalid file", exception.getMessage());
+
+        verify(userRepository).findById(userId);
+        verify(userRepository, never()).save(any(User.class));
+        verify(userMapper, never()).toUserResponseDTO(any(User.class));
+    }
+
+    @Test
+    void updateProfilePicture_saves_file_without_extension_when_filename_has_no_dot(){
+        ReflectionTestUtils.setField(userService, "directoryName", tempDir + "/");
+
+        Long userId = user.getId();
+        byte[] content = "image-bytes".getBytes();
+        MockMultipartFile file = new MockMultipartFile("file", "avatar", "image/png", content);
+        UserResponseDTO responseDTO = mock(UserResponseDTO.class);
+
+        when(userRepository.findById(userId)).thenReturn(Optional.of(user));
+        when(userRepository.save(user)).thenReturn(user);
+        when(userMapper.toUserResponseDTO(user)).thenReturn(responseDTO);
+
+        UserResponseDTO result = userService.updateProfilePicture(userId, file);
+
+        String generatedName = user.getProfilePicture().substring("uploads/avatars/".length());
+        Path savedFile = tempDir.resolve("avatars").resolve(generatedName);
+
+        assertSame(responseDTO, result);
+        assertTrue(user.getProfilePicture().startsWith("uploads/avatars/"));
+        assertFalse(generatedName.contains("."));
+        assertTrue(Files.exists(savedFile));
+
+        verify(userRepository).findById(userId);
+        verify(userRepository).save(user);
+        verify(userMapper).toUserResponseDTO(user);
+    }
+
+    @Test
+    void updateProfilePicture_removes_special_characters_from_extension(){
+        ReflectionTestUtils.setField(userService, "directoryName", tempDir + "/");
+
+        Long userId = user.getId();
+        byte[] content = "image-bytes".getBytes();
+        MockMultipartFile file = new MockMultipartFile("file", "avatar.p#n g", "image/png", content);
+        UserResponseDTO responseDTO = mock(UserResponseDTO.class);
+
+        when(userRepository.findById(userId)).thenReturn(Optional.of(user));
+        when(userRepository.save(user)).thenReturn(user);
+        when(userMapper.toUserResponseDTO(user)).thenReturn(responseDTO);
+
+        UserResponseDTO result = userService.updateProfilePicture(userId, file);
+
+        String generatedName = user.getProfilePicture().substring("uploads/avatars/".length());
+
+        assertSame(responseDTO, result);
+        assertTrue(generatedName.endsWith(".png"));
+        assertFalse(generatedName.contains("#"));
+        assertFalse(generatedName.contains(" "));
+        assertTrue(Files.exists(tempDir.resolve("avatars").resolve(generatedName)));
+
+        verify(userRepository).findById(userId);
+        verify(userRepository).save(user);
+        verify(userMapper).toUserResponseDTO(user);
+    }
+
+    @Test
+    void updateProfilePicture_saves_file_when_avatars_directory_already_exists() throws IOException {
+        ReflectionTestUtils.setField(userService, "directoryName", tempDir + "/");
+        Files.createDirectories(tempDir.resolve("avatars"));
+
+        Long userId = user.getId();
+        byte[] content = "image-bytes".getBytes();
+        MockMultipartFile file = new MockMultipartFile("file", "avatar.png", "image/png", content);
+        UserResponseDTO responseDTO = mock(UserResponseDTO.class);
+
+        when(userRepository.findById(userId)).thenReturn(Optional.of(user));
+        when(userRepository.save(user)).thenReturn(user);
+        when(userMapper.toUserResponseDTO(user)).thenReturn(responseDTO);
+
+        UserResponseDTO result = userService.updateProfilePicture(userId, file);
+
+        String generatedName = user.getProfilePicture().substring("uploads/avatars/".length());
+        Path savedFile = tempDir.resolve("avatars").resolve(generatedName);
+
+        assertSame(responseDTO, result);
+        assertTrue(Files.exists(savedFile));
+        assertArrayEquals(content, Files.readAllBytes(savedFile));
+
+        verify(userRepository).findById(userId);
+        verify(userRepository).save(user);
+        verify(userMapper).toUserResponseDTO(user);
+    }
+
+    @Test
+    void updateProfilePicture_throws_when_file_cannot_be_saved() throws IOException {
+        ReflectionTestUtils.setField(userService, "directoryName", tempDir + "/");
+
+        Long userId = user.getId();
+        MultipartFile file = mock(MultipartFile.class);
+
+        when(userRepository.findById(userId)).thenReturn(Optional.of(user));
+        when(file.getOriginalFilename()).thenReturn("avatar.png");
+        when(file.getInputStream()).thenThrow(new IOException("Disk error"));
+
+        BadRequestException exception = assertThrows(BadRequestException.class, () -> userService.updateProfilePicture(userId, file));
+
+        assertEquals("Failed to save file", exception.getMessage());
+
+        verify(userRepository).findById(userId);
+        verify(userRepository, never()).save(any(User.class));
+        verify(userMapper, never()).toUserResponseDTO(any(User.class));
+    }
+
+    @Test
+    void updateProfilePicture_saves_file_and_updates_profile_picture_successfully() throws IOException {
+        ReflectionTestUtils.setField(userService, "directoryName", tempDir + "/");
+
+        Long userId = user.getId();
+        byte[] content = "image-bytes".getBytes();
+        MockMultipartFile file = new MockMultipartFile("file", "avatar.png", "image/png", content);
+        UserResponseDTO responseDTO = mock(UserResponseDTO.class);
+
+        when(userRepository.findById(userId)).thenReturn(Optional.of(user));
+        when(userRepository.save(user)).thenReturn(user);
+        when(userMapper.toUserResponseDTO(user)).thenReturn(responseDTO);
+
+        UserResponseDTO result = userService.updateProfilePicture(userId, file);
+
+        String generatedName = user.getProfilePicture().substring("uploads/avatars/".length());
+        Path savedFile = tempDir.resolve("avatars").resolve(generatedName);
+
+        assertSame(responseDTO, result);
+        assertTrue(user.getProfilePicture().startsWith("uploads/avatars/"));
+        assertTrue(user.getProfilePicture().endsWith(".png"));
+        assertTrue(Files.exists(savedFile));
+        assertArrayEquals(content, Files.readAllBytes(savedFile));
+
+        verify(userRepository).findById(userId);
+        verify(userRepository).save(user);
+        verify(userMapper).toUserResponseDTO(user);
     }
 }
