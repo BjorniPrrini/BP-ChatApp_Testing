@@ -1,5 +1,6 @@
 package com.chatappbackend.backend.service.user;
 
+import com.chatappbackend.backend.dto.auth.ChangePasswordRequestDTO;
 import com.chatappbackend.backend.dto.user.UserRequestDTO;
 import com.chatappbackend.backend.dto.user.UserResponseDTO;
 import com.chatappbackend.backend.entity.User;
@@ -672,5 +673,125 @@ public class UserServiceImplTest {
         verify(userRepository).findById(userId);
         verify(userRepository).save(user);
         verify(userMapper).toUserResponseDTO(user);
+    }
+
+    //Method: changePassword
+
+    @Test
+    void changePassword_throws_when_user_not_found(){
+        Long userId = user.getId();
+
+        when(userRepository.findById(userId)).thenReturn(Optional.empty());
+
+        ChangePasswordRequestDTO changePasswordRequest = mock(ChangePasswordRequestDTO.class);
+
+        ResourceNotFoundException exception = assertThrows(ResourceNotFoundException.class, () -> userService.changePassword(userId, changePasswordRequest));
+
+        assertEquals("User not found", exception.getMessage());
+
+        verify(userRepository).findById(userId);
+        verify(passwordEncoder, never()).matches(anyString(), anyString());
+        verify(passwordEncoder, never()).encode(anyString());
+        verify(userRepository, never()).save(any(User.class));
+    }
+
+    @Test
+    void changePassword_throws_when_old_password_is_wrong(){
+        user.setPasswordHash("hashPassword");
+
+        Long userId = user.getId();
+        String hashPassword = user.getPasswordHash();
+
+        ChangePasswordRequestDTO changePasswordRequest = new ChangePasswordRequestDTO();
+        changePasswordRequest.setOldPassword("oldPassword");
+
+        when(userRepository.findById(userId)).thenReturn(Optional.of(user));
+        when(passwordEncoder.matches(changePasswordRequest.getOldPassword(), hashPassword)).thenReturn(false);
+
+        BadRequestException exception = assertThrows(BadRequestException.class, () -> userService.changePassword(userId, changePasswordRequest));
+
+        assertEquals("Old password is wrong", exception.getMessage());
+
+        verify(userRepository).findById(userId);
+        verify(passwordEncoder).matches(changePasswordRequest.getOldPassword(), hashPassword);
+        verify(passwordEncoder, never()).encode(anyString());
+        verify(userRepository, never()).save(any(User.class));
+    }
+
+    @Test
+    void changePassword_throws_when_confirmed_password_does_not_match_new_password(){
+        user.setPasswordHash("hashPassword");
+
+        Long userId = user.getId();
+        String hashPassword = user.getPasswordHash();
+
+        ChangePasswordRequestDTO changePasswordRequest = new ChangePasswordRequestDTO();
+        changePasswordRequest.setOldPassword("oldPassword");
+        changePasswordRequest.setConfirmedPassword("password");
+        changePasswordRequest.setNewPassword("password123");
+
+        when(userRepository.findById(userId)).thenReturn(Optional.of(user));
+        when(passwordEncoder.matches(changePasswordRequest.getOldPassword(), hashPassword)).thenReturn(true);
+
+        BadRequestException exception = assertThrows(BadRequestException.class, () -> userService.changePassword(userId, changePasswordRequest));
+
+        assertEquals("Confirm password does not mach new password", exception.getMessage());
+
+        verify(userRepository).findById(userId);
+        verify(passwordEncoder).matches(changePasswordRequest.getOldPassword(), hashPassword);
+        verify(passwordEncoder, never()).encode(anyString());
+        verify(userRepository, never()).save(any(User.class));
+    }
+
+    @Test
+    void changePassword_throws_when_new_password_is_shorter_than_8_characters(){
+        user.setPasswordHash("hashPassword");
+
+        Long userId = user.getId();
+        String hashPassword = user.getPasswordHash();
+
+        ChangePasswordRequestDTO changePasswordRequest = new ChangePasswordRequestDTO();
+        changePasswordRequest.setOldPassword("oldPassword");
+        changePasswordRequest.setConfirmedPassword("1234567");
+        changePasswordRequest.setNewPassword("1234567");
+
+        when(userRepository.findById(userId)).thenReturn(Optional.of(user));
+        when(passwordEncoder.matches(changePasswordRequest.getOldPassword(), hashPassword)).thenReturn(true);
+
+        BadRequestException exception = assertThrows(BadRequestException.class, () -> userService.changePassword(userId, changePasswordRequest));
+
+        assertEquals("Password length must be 8 characters or more", exception.getMessage());
+
+        verify(userRepository).findById(userId);
+        verify(passwordEncoder).matches(changePasswordRequest.getOldPassword(), hashPassword);
+        verify(passwordEncoder, never()).encode(anyString());
+        verify(userRepository, never()).save(any(User.class));
+    }
+
+    @Test
+    void changePassword_updates_password_successfully(){
+        user.setPasswordHash("hashPassword");
+
+        Long userId = user.getId();
+        String hashPassword = user.getPasswordHash();
+        String newHash = "newHashPassword";
+
+        ChangePasswordRequestDTO changePasswordRequest = new ChangePasswordRequestDTO();
+        changePasswordRequest.setOldPassword("oldPassword");
+        changePasswordRequest.setConfirmedPassword("password");
+        changePasswordRequest.setNewPassword("password");
+
+        when(userRepository.findById(userId)).thenReturn(Optional.of(user));
+        when(passwordEncoder.matches(changePasswordRequest.getOldPassword(), hashPassword)).thenReturn(true);
+        when(passwordEncoder.encode(changePasswordRequest.getNewPassword())).thenReturn(newHash);
+
+        userService.changePassword(userId, changePasswordRequest);
+
+        assertEquals(newHash, user.getPasswordHash());
+
+        verify(userRepository).findById(userId);
+        verify(passwordEncoder).matches(changePasswordRequest.getOldPassword(), hashPassword);
+        verify(passwordEncoder).encode(changePasswordRequest.getNewPassword());
+        verify(userRepository).save(user);
     }
 }
