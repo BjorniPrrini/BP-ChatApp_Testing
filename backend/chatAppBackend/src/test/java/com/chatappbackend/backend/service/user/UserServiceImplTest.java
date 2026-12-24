@@ -3,6 +3,8 @@ package com.chatappbackend.backend.service.user;
 import com.chatappbackend.backend.dto.auth.ChangePasswordRequestDTO;
 import com.chatappbackend.backend.dto.user.UserRequestDTO;
 import com.chatappbackend.backend.dto.user.UserResponseDTO;
+import com.chatappbackend.backend.dto.user.UserStatusEventDTO;
+import com.chatappbackend.backend.entity.FriendRequest;
 import com.chatappbackend.backend.entity.User;
 import com.chatappbackend.backend.exception.BadRequestException;
 import com.chatappbackend.backend.exception.ResourceNotFoundException;
@@ -14,6 +16,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.io.TempDir;
+import org.mockito.ArgumentCaptor;
+import org.mockito.Captor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
@@ -53,6 +57,9 @@ public class UserServiceImplTest {
 
     @TempDir
     private Path tempDir;
+
+    @Captor
+    private ArgumentCaptor<UserStatusEventDTO> userStatusEventDTOArgumentCaptor;
 
     @BeforeEach
     void setUp(){
@@ -793,5 +800,111 @@ public class UserServiceImplTest {
         verify(passwordEncoder).matches(changePasswordRequest.getOldPassword(), hashPassword);
         verify(passwordEncoder).encode(changePasswordRequest.getNewPassword());
         verify(userRepository).save(user);
+    }
+
+    //Method: setOfflineUser
+
+    @Test
+    void setOfflineUser_sends_no_events_when_user_has_no_friends(){
+        Long userId = user.getId();
+
+        when(friendRequestRepository.findAcceptedFriendships(userId)).thenReturn(List.of());
+
+        userService.setOfflineUser(userId);
+
+        verify(userRepository).updateUserStatusOffline(userId);
+        verify(userRepository, never()).updateUserStatusOnline(anyLong());
+        verify(messagingTemplate, never()).convertAndSend(anyString(), any(UserStatusEventDTO.class));
+    }
+
+    @Test
+    void setOfflineUser_sends_offline_status_to_receiver_when_user_is_sender(){
+        Long userId = user.getId();
+
+        User friend = new User();
+        friend.setId(2L);
+
+        FriendRequest friendship = new FriendRequest();
+        friendship.setSender(user);
+        friendship.setReceiver(friend);
+
+        when(friendRequestRepository.findAcceptedFriendships(userId)).thenReturn(List.of(friendship));
+
+        userService.setOfflineUser(userId);
+
+        verify(userRepository).updateUserStatusOffline(userId);
+        verify(userRepository, never()).updateUserStatusOnline(anyLong());
+        verify(messagingTemplate).convertAndSend(eq("/queue/user." + friend.getId() + ".status"), userStatusEventDTOArgumentCaptor.capture());
+
+        UserStatusEventDTO event = userStatusEventDTOArgumentCaptor.getValue();
+
+        assertEquals(userId, event.getUserId());
+        assertEquals("offline", event.getStatus());
+    }
+
+    @Test
+    void setOfflineUser_sends_offline_status_to_sender_when_user_is_receiver(){
+        Long userId = user.getId();
+        Long friendId = userId + 1;
+
+        User friend = new User();
+        friend.setId(friendId);
+
+        FriendRequest friendship = new FriendRequest();
+        friendship.setSender(friend);
+        friendship.setReceiver(user);
+
+        when(friendRequestRepository.findAcceptedFriendships(userId)).thenReturn(List.of(friendship));
+
+        userService.setOfflineUser(userId);
+
+        verify(userRepository).updateUserStatusOffline(userId);
+        verify(userRepository, never()).updateUserStatusOnline(anyLong());
+        verify(messagingTemplate).convertAndSend(eq("/queue/user." + friendId + ".status"), userStatusEventDTOArgumentCaptor.capture());
+
+        UserStatusEventDTO event = userStatusEventDTOArgumentCaptor.getValue();
+
+        assertEquals(userId, event.getUserId());
+        assertEquals("offline", event.getStatus());
+    }
+
+    @Test
+    void setOfflineUser_sends_offline_status_to_all_friends_when_user_has_several_friendships(){
+        Long userId = user.getId();
+        Long firstFriendId = userId + 1;
+        Long secondFriendId = userId + 2;
+
+        User firstFriend = new User();
+        firstFriend.setId(firstFriendId);
+
+        User secondFriend = new User();
+        secondFriend.setId(secondFriendId);
+
+        FriendRequest userIsSender = new FriendRequest();
+        userIsSender.setSender(user);
+        userIsSender.setReceiver(firstFriend);
+
+        FriendRequest userIsReceiver = new FriendRequest();
+        userIsReceiver.setSender(secondFriend);
+        userIsReceiver.setReceiver(user);
+
+        when(friendRequestRepository.findAcceptedFriendships(userId)).thenReturn(List.of(userIsSender, userIsReceiver));
+
+        userService.setOfflineUser(userId);
+
+        verify(userRepository).updateUserStatusOffline(userId);
+        verify(userRepository, never()).updateUserStatusOnline(anyLong());
+        verify(messagingTemplate).convertAndSend(eq("/queue/user." + firstFriendId + ".status"), userStatusEventDTOArgumentCaptor.capture());
+        verify(messagingTemplate).convertAndSend(eq("/queue/user." + secondFriendId + ".status"), userStatusEventDTOArgumentCaptor.capture());
+        verifyNoMoreInteractions(messagingTemplate);
+
+        List<UserStatusEventDTO> events = userStatusEventDTOArgumentCaptor.getAllValues();
+
+        assertEquals(2, events.size());
+
+        for(UserStatusEventDTO event : events){
+            assertEquals(userId, event.getUserId());
+            assertEquals("offline", event.getStatus());
+        }
     }
 }
