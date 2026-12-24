@@ -907,4 +907,111 @@ public class UserServiceImplTest {
             assertEquals("offline", event.getStatus());
         }
     }
+
+    //Method: setOnlineUser
+
+    @Test
+    void setOnlineUser_sends_no_events_when_user_has_no_friends(){
+        Long userId = user.getId();
+
+        when(friendRequestRepository.findAcceptedFriendships(userId)).thenReturn(List.of());
+
+        userService.setOnlineUser(userId);
+
+        verify(userRepository).updateUserStatusOnline(userId);
+        verify(userRepository, never()).updateUserStatusOffline(anyLong());
+        verify(messagingTemplate, never()).convertAndSend(anyString(), any(UserStatusEventDTO.class));
+    }
+
+    @Test
+    void setOnlineUser_sends_online_status_to_receiver_when_user_is_sender(){
+        Long userId = user.getId();
+        Long friendId = userId + 1;
+
+        User friend = new User();
+        friend.setId(friendId);
+
+        FriendRequest friendship = new FriendRequest();
+        friendship.setSender(user);
+        friendship.setReceiver(friend);
+
+        when(friendRequestRepository.findAcceptedFriendships(userId)).thenReturn(List.of(friendship));
+
+        userService.setOnlineUser(userId);
+
+        verify(userRepository).updateUserStatusOnline(userId);
+        verify(userRepository, never()).updateUserStatusOffline(anyLong());
+        verify(messagingTemplate).convertAndSend(eq("/queue/user." + friendId + ".status"), userStatusEventDTOArgumentCaptor.capture());
+
+        UserStatusEventDTO event = userStatusEventDTOArgumentCaptor.getValue();
+
+        assertEquals(userId, event.getUserId());
+        assertEquals("online", event.getStatus());
+    }
+
+    @Test
+    void setOnlineUser_sends_online_status_to_sender_when_user_is_receiver(){
+        Long userId = user.getId();
+        Long friendId = userId + 1;
+
+        User friend = new User();
+        friend.setId(friendId);
+
+        FriendRequest friendship = new FriendRequest();
+        friendship.setSender(friend);
+        friendship.setReceiver(user);
+
+        when(friendRequestRepository.findAcceptedFriendships(userId)).thenReturn(List.of(friendship));
+
+        userService.setOnlineUser(userId);
+
+        verify(userRepository).updateUserStatusOnline(userId);
+        verify(userRepository, never()).updateUserStatusOffline(anyLong());
+        verify(messagingTemplate).convertAndSend(eq("/queue/user." + friendId + ".status"), userStatusEventDTOArgumentCaptor.capture());
+
+        UserStatusEventDTO event = userStatusEventDTOArgumentCaptor.getValue();
+
+        assertEquals(userId, event.getUserId());
+        assertEquals("online", event.getStatus());
+    }
+
+    @Test
+    void setOnlineUser_sends_online_status_to_all_friends_when_user_has_several_friendships(){
+        Long userId = user.getId();
+        Long firstFriendId = userId + 1;
+        Long secondFriendId = userId + 2;
+
+        User firstFriend = new User();
+        firstFriend.setId(firstFriendId);
+
+        User secondFriend = new User();
+        secondFriend.setId(secondFriendId);
+
+        FriendRequest userIsSender = new FriendRequest();
+        userIsSender.setSender(user);
+        userIsSender.setReceiver(firstFriend);
+
+        FriendRequest userIsReceiver = new FriendRequest();
+        userIsReceiver.setSender(secondFriend);
+        userIsReceiver.setReceiver(user);
+
+        when(friendRequestRepository.findAcceptedFriendships(userId)).thenReturn(List.of(userIsSender, userIsReceiver));
+
+        userService.setOnlineUser(userId);
+
+        verify(userRepository).updateUserStatusOnline(userId);
+        verify(userRepository, never()).updateUserStatusOffline(anyLong());
+        verify(messagingTemplate).convertAndSend(eq("/queue/user." + firstFriendId + ".status"), userStatusEventDTOArgumentCaptor.capture());
+        verify(messagingTemplate).convertAndSend(eq("/queue/user." + secondFriendId + ".status"), userStatusEventDTOArgumentCaptor.capture());
+        verifyNoMoreInteractions(messagingTemplate);
+
+        List<UserStatusEventDTO> events = userStatusEventDTOArgumentCaptor.getAllValues();
+
+        assertEquals(2, events.size());
+
+        for(UserStatusEventDTO event : events){
+            assertEquals(userId, event.getUserId());
+            assertEquals("online", event.getStatus());
+        }
+    }
 }
