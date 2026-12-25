@@ -132,7 +132,7 @@ public class GeminiSummaryClientTest {
 
     @Test
     void generateSummary_returns_text_successfully(){
-        geminiReturnsContent(new Content(List.of(new Part("Ana asked about meeting tomorrow."))));
+        geminiReturnsContent(new Content(List.of(new Part("New summary"))));
 
         String result = geminiSummaryClient.generateSummary(conversation);
 
@@ -140,7 +140,7 @@ public class GeminiSummaryClientTest {
 
         GeminiSummarizeRequestDTO request = requestCaptor.getValue();
 
-        assertEquals("Ana asked about meeting tomorrow.", result);
+        assertEquals("New summary", result);
         assertEquals(1, request.getContents().size());
         assertEquals(conversation, request.getContents().getFirst().getParts().getFirst().getText());
         assertNotNull(request.getSystemInstruction());
