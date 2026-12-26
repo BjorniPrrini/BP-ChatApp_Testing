@@ -4,10 +4,7 @@ import com.chatappbackend.backend.dto.message.MessageEventDTO;
 import com.chatappbackend.backend.dto.message.MessagePageDTO;
 import com.chatappbackend.backend.dto.message.MessageRequestDTO;
 import com.chatappbackend.backend.dto.message.MessageResponseDTO;
-import com.chatappbackend.backend.entity.Conversation;
-import com.chatappbackend.backend.entity.ConversationParticipant;
-import com.chatappbackend.backend.entity.Message;
-import com.chatappbackend.backend.entity.User;
+import com.chatappbackend.backend.entity.*;
 import com.chatappbackend.backend.exception.BadRequestException;
 import com.chatappbackend.backend.exception.ForbiddenException;
 import com.chatappbackend.backend.exception.ResourceNotFoundException;
@@ -70,11 +67,14 @@ public class MessageServiceImplTest {
     User fourthUser;
     Message savedMessage;
     MessageResponseDTO responseDTO;
+    Message message;
 
     @Captor
     private ArgumentCaptor<Message> messageArgumentCaptor;
     @Captor
     private ArgumentCaptor<MessageEventDTO> eventArgumentCaptor;
+    @Captor
+    private ArgumentCaptor<MessageDelete> messageDeleteArgumentCaptor;
 
     @BeforeEach
     void setUp(){
@@ -108,6 +108,11 @@ public class MessageServiceImplTest {
 
         responseDTO = new MessageResponseDTO();
         responseDTO.setId(savedMessage.getId());
+
+        message = new Message();
+        message.setId(50L);
+        message.setConversation(conversation);
+        message.setSender(user);
     }
 
     //Method: sendMessage
@@ -588,5 +593,85 @@ public class MessageServiceImplTest {
 
         verify(messageRepository).findMessages(userId, conversationId, before, PageRequest.of(0, 50), joinedAt);
         verify(messageMapper, times(50)).toMessageResponseDTO(savedMessage);
+    }
+
+    //Method: deleteMessageForMe
+
+    @Test
+    void deleteMessageForMe_throws_when_message_not_found(){
+        Long userId = user.getId();
+        Long messageId = message.getId();
+
+        when(messageRepository.findById(messageId)).thenReturn(Optional.empty());
+
+        ResourceNotFoundException exception = assertThrows(ResourceNotFoundException.class, () -> messageService.deleteMessageForMe(userId, messageId));
+
+        assertEquals("Message not found", exception.getMessage());
+
+        verify(messageRepository).findById(messageId);
+        verifyNoInteractions(userRepository, messageDeleteRepository, conversationParticipantRepository);
+    }
+
+    @Test
+    void deleteMessageForMe_throws_when_user_not_found(){
+        Long userId = user.getId();
+        Long messageId = message.getId();
+
+        when(messageRepository.findById(messageId)).thenReturn(Optional.of(message));
+        when(userRepository.findById(userId)).thenReturn(Optional.empty());
+
+        ResourceNotFoundException exception = assertThrows(ResourceNotFoundException.class, () -> messageService.deleteMessageForMe(userId, messageId));
+
+        assertEquals("User not found", exception.getMessage());
+
+        verify(messageRepository).findById(messageId);
+        verify(userRepository).findById(userId);
+        verify(messageRepository, never()).delete(any(Message.class));
+        verifyNoInteractions(messageDeleteRepository, conversationParticipantRepository);
+    }
+
+    @Test
+    void deleteMessageForMe_keeps_message_when_not_all_participants_deleted_it(){
+        Long userId = user.getId();
+        Long messageId = message.getId();
+        Long conversationId = conversation.getId();
+
+        when(messageRepository.findById(messageId)).thenReturn(Optional.of(message));
+        when(userRepository.findById(userId)).thenReturn(Optional.of(user));
+        when(messageDeleteRepository.countByMessage(message)).thenReturn(1L);
+        when(conversationParticipantRepository.countByConversationId(conversationId)).thenReturn(2L);
+
+        messageService.deleteMessageForMe(userId, messageId);
+
+        verify(messageDeleteRepository).save(messageDeleteArgumentCaptor.capture());
+
+        MessageDelete result = messageDeleteArgumentCaptor.getValue();
+
+        assertSame(message, result.getMessage());
+        assertSame(user, result.getUser());
+        assertNotNull(result.getDeletedAt());
+
+        verify(messageDeleteRepository).countByMessage(message);
+        verify(conversationParticipantRepository).countByConversationId(conversationId);
+        verify(messageRepository, never()).delete(any(Message.class));
+    }
+
+    @Test
+    void deleteMessageForMe_deletes_message_when_all_participants_deleted_it(){
+        Long userId = user.getId();
+        Long messageId = message.getId();
+        Long conversationId = conversation.getId();
+
+        when(messageRepository.findById(messageId)).thenReturn(Optional.of(message));
+        when(userRepository.findById(userId)).thenReturn(Optional.of(user));
+        when(messageDeleteRepository.countByMessage(message)).thenReturn(2L);
+        when(conversationParticipantRepository.countByConversationId(conversationId)).thenReturn(2L);
+
+        messageService.deleteMessageForMe(userId, messageId);
+
+        verify(messageDeleteRepository).save(any(MessageDelete.class));
+        verify(messageDeleteRepository).countByMessage(message);
+        verify(conversationParticipantRepository).countByConversationId(conversationId);
+        verify(messageRepository).delete(message);
     }
 }
