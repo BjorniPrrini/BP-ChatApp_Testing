@@ -1,6 +1,7 @@
 package com.chatappbackend.backend.service.message;
 
 import com.chatappbackend.backend.dto.message.MessageEventDTO;
+import com.chatappbackend.backend.dto.message.MessagePageDTO;
 import com.chatappbackend.backend.dto.message.MessageRequestDTO;
 import com.chatappbackend.backend.dto.message.MessageResponseDTO;
 import com.chatappbackend.backend.entity.Conversation;
@@ -21,9 +22,11 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Captor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
 
 import java.time.LocalDateTime;
+import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
 
@@ -88,6 +91,7 @@ public class MessageServiceImplTest {
         conversation.setIsGroup(false);
 
         senderParticipant = new ConversationParticipant();
+        senderParticipant.setJoinedAt(LocalDateTime.of(2026, 1, 1, 0, 0));
 
         request = new MessageRequestDTO();
         request.setConversationId(conversation.getId());
@@ -449,5 +453,140 @@ public class MessageServiceImplTest {
         verify(messagingTemplate).convertAndSend(eq("/queue/user." + otherUser.getId()), any(MessageEventDTO.class));
         verify(messageEmbeddingWriter).embedMessage(savedMessage.getId());
         verifyNoInteractions(blockedUserService, friendRequestRepository);
+    }
+
+    //Method: getMessages
+
+    @Test
+    void getMessages_throws_when_user_not_found(){
+        Long userId = user.getId();
+        Long conversationId = conversation.getId();
+        LocalDateTime before = LocalDateTime.of(2026, 6, 1, 0, 0);
+
+        when(userRepository.findById(userId)).thenReturn(Optional.empty());
+
+        ResourceNotFoundException exception = assertThrows(ResourceNotFoundException.class, () -> messageService.getMessages(userId, conversationId, before));
+
+        assertEquals("User not found", exception.getMessage());
+
+        verify(userRepository).findById(userId);
+        verifyNoInteractions(messageRepository, conversationParticipantRepository, messageMapper);
+    }
+
+    @Test
+    void getMessages_throws_when_participant_not_found(){
+        Long userId = user.getId();
+        Long conversationId = conversation.getId();
+        LocalDateTime before = LocalDateTime.of(2026, 6, 1, 0, 0);
+
+        when(userRepository.findById(userId)).thenReturn(Optional.of(user));
+        when(messageRepository.findUnreadMessageIds(conversationId, userId)).thenReturn(List.of());
+        when(conversationParticipantRepository.findByConversationIdAndUserId(conversationId, userId)).thenReturn(Optional.empty());
+
+        ResourceNotFoundException exception = assertThrows(ResourceNotFoundException.class, () -> messageService.getMessages(userId, conversationId, before));
+
+        assertEquals("Participant not found", exception.getMessage());
+
+        verify(conversationParticipantRepository).findByConversationIdAndUserId(conversationId, userId);
+        verify(messageRepository, never()).findMessages(anyLong(), anyLong(), any(), any(), any());
+        verifyNoInteractions(messageMapper);
+    }
+
+    @Test
+    void getMessages_returns_reversed_messages_when_clearedAt_is_null(){
+        Message secondMessage = new Message();
+        secondMessage.setId(101L);
+
+        MessageResponseDTO secondResponseDTO = new MessageResponseDTO();
+        secondResponseDTO.setId(secondMessage.getId());
+
+        Long userId = user.getId();
+        Long conversationId = conversation.getId();
+        LocalDateTime before = LocalDateTime.of(2026, 6, 1, 0, 0);
+        LocalDateTime joinedAt = senderParticipant.getJoinedAt();
+
+        when(userRepository.findById(userId)).thenReturn(Optional.of(user));
+        when(messageRepository.findUnreadMessageIds(conversationId, userId)).thenReturn(List.of());
+        when(conversationParticipantRepository.findByConversationIdAndUserId(conversationId, userId)).thenReturn(Optional.of(senderParticipant));
+        when(messageRepository.findMessages(userId, conversationId, before, PageRequest.of(0, 50), joinedAt)).thenReturn(List.of(savedMessage, secondMessage));
+        when(messageMapper.toMessageResponseDTO(savedMessage)).thenReturn(responseDTO);
+        when(messageMapper.toMessageResponseDTO(secondMessage)).thenReturn(secondResponseDTO);
+
+        MessagePageDTO response = messageService.getMessages(userId, conversationId, before);
+
+        assertEquals(List.of(secondResponseDTO, responseDTO), response.getMessages());
+        assertFalse(response.isHasMore());
+
+        verify(messageRepository).findMessages(userId, conversationId, before, PageRequest.of(0, 50), joinedAt);
+        verify(messageMapper).toMessageResponseDTO(savedMessage);
+        verify(messageMapper).toMessageResponseDTO(secondMessage);
+    }
+
+    @Test
+    void getMessages_uses_clearedAt_when_it_is_after_joinedAt(){
+        senderParticipant.setClearedAt(LocalDateTime.of(2026, 3, 1, 0, 0));
+
+        Long userId = user.getId();
+        Long conversationId = conversation.getId();
+        LocalDateTime before = LocalDateTime.of(2026, 6, 1, 0, 0);
+        LocalDateTime clearedAt = senderParticipant.getClearedAt();
+
+        when(userRepository.findById(userId)).thenReturn(Optional.of(user));
+        when(messageRepository.findUnreadMessageIds(conversationId, userId)).thenReturn(List.of());
+        when(conversationParticipantRepository.findByConversationIdAndUserId(conversationId, userId)).thenReturn(Optional.of(senderParticipant));
+        when(messageRepository.findMessages(userId, conversationId, before, PageRequest.of(0, 50), clearedAt)).thenReturn(List.of());
+
+        MessagePageDTO response = messageService.getMessages(userId, conversationId, before);
+
+        assertTrue(response.getMessages().isEmpty());
+        assertFalse(response.isHasMore());
+
+        verify(messageRepository).findMessages(userId, conversationId, before, PageRequest.of(0, 50), clearedAt);
+        verifyNoInteractions(messageMapper);
+    }
+
+    @Test
+    void getMessages_uses_joinedAt_when_clearedAt_is_before_it(){
+        senderParticipant.setClearedAt(LocalDateTime.of(2025, 3, 1, 0, 0));
+
+        Long userId = user.getId();
+        Long conversationId = conversation.getId();
+        LocalDateTime before = LocalDateTime.of(2026, 6, 1, 0, 0);
+        LocalDateTime joinedAt = senderParticipant.getJoinedAt();
+
+        when(userRepository.findById(userId)).thenReturn(Optional.of(user));
+        when(messageRepository.findUnreadMessageIds(conversationId, userId)).thenReturn(List.of());
+        when(conversationParticipantRepository.findByConversationIdAndUserId(conversationId, userId)).thenReturn(Optional.of(senderParticipant));
+        when(messageRepository.findMessages(userId, conversationId, before, PageRequest.of(0, 50), joinedAt)).thenReturn(List.of());
+
+        MessagePageDTO response = messageService.getMessages(userId, conversationId, before);
+
+        assertTrue(response.getMessages().isEmpty());
+        assertFalse(response.isHasMore());
+
+        verify(messageRepository).findMessages(userId, conversationId, before, PageRequest.of(0, 50), joinedAt);
+        verifyNoInteractions(messageMapper);
+    }
+
+    @Test
+    void getMessages_has_more_when_page_is_full(){
+        Long userId = user.getId();
+        Long conversationId = conversation.getId();
+        LocalDateTime before = LocalDateTime.of(2026, 6, 1, 0, 0);
+        LocalDateTime joinedAt = senderParticipant.getJoinedAt();
+
+        when(userRepository.findById(userId)).thenReturn(Optional.of(user));
+        when(messageRepository.findUnreadMessageIds(conversationId, userId)).thenReturn(List.of());
+        when(conversationParticipantRepository.findByConversationIdAndUserId(conversationId, userId)).thenReturn(Optional.of(senderParticipant));
+        when(messageRepository.findMessages(userId, conversationId, before, PageRequest.of(0, 50), joinedAt)).thenReturn(Collections.nCopies(50, savedMessage));
+        when(messageMapper.toMessageResponseDTO(savedMessage)).thenReturn(responseDTO);
+
+        MessagePageDTO response = messageService.getMessages(userId, conversationId, before);
+
+        assertEquals(50, response.getMessages().size());
+        assertTrue(response.isHasMore());
+
+        verify(messageRepository).findMessages(userId, conversationId, before, PageRequest.of(0, 50), joinedAt);
+        verify(messageMapper, times(50)).toMessageResponseDTO(savedMessage);
     }
 }
