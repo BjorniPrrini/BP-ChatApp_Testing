@@ -750,4 +750,87 @@ public class MessageServiceImplTest {
         verify(messageRepository).findById(messageId);
         verify(messageRepository).delete(message);
     }
+
+    //Method: editMessage
+
+    @Test
+    void editMessage_throws_when_message_not_found(){
+        Long userId = user.getId();
+        Long messageId = message.getId();
+
+        when(messageRepository.findById(messageId)).thenReturn(Optional.empty());
+
+        ResourceNotFoundException exception = assertThrows(ResourceNotFoundException.class, () -> messageService.editMessage(userId, messageId, "edited message"));
+
+        assertEquals("Message not found", exception.getMessage());
+
+        verify(messageRepository).findById(messageId);
+        verify(messageRepository, never()).save(any(Message.class));
+        verifyNoInteractions(messageMapper, messagingTemplate);
+    }
+
+    @Test
+    void editMessage_throws_when_user_is_not_sender(){
+        Long userId = otherUser.getId();
+        Long messageId = message.getId();
+
+        when(messageRepository.findById(messageId)).thenReturn(Optional.of(message));
+
+        ForbiddenException exception = assertThrows(ForbiddenException.class, () -> messageService.editMessage(userId, messageId, "edited message"));
+
+        assertEquals("You are not this message sender", exception.getMessage());
+
+        verify(messageRepository).findById(messageId);
+        verify(messageRepository, never()).save(any(Message.class));
+        verifyNoInteractions(messageMapper, messagingTemplate);
+    }
+
+    @Test
+    void editMessage_throws_when_time_limit_passed(){
+        message.setSentAt(LocalDateTime.now().minusMinutes(16));
+
+        Long userId = user.getId();
+        Long messageId = message.getId();
+
+        when(messageRepository.findById(messageId)).thenReturn(Optional.of(message));
+
+        BadRequestException exception = assertThrows(BadRequestException.class, () -> messageService.editMessage(userId, messageId, "edited message"));
+
+        assertEquals("You can't edit a message after 15 minutes", exception.getMessage());
+
+        verify(messageRepository).findById(messageId);
+        verify(messageRepository, never()).save(any(Message.class));
+        verifyNoInteractions(messageMapper, messagingTemplate);
+    }
+
+    @Test
+    void editMessage_edits_message_successfully(){
+        Long userId = user.getId();
+        Long messageId = message.getId();
+        Long conversationId = conversation.getId();
+        String newMessage = "edited message";
+
+        when(messageRepository.findById(messageId)).thenReturn(Optional.of(message));
+        when(messageRepository.save(message)).thenReturn(message);
+        when(messageMapper.toMessageResponseDTO(message)).thenReturn(responseDTO);
+
+        MessageResponseDTO response = messageService.editMessage(userId, messageId, newMessage);
+
+        assertSame(responseDTO, response);
+        assertEquals(newMessage, message.getMessage());
+        assertNotNull(message.getEditedAt());
+
+        verify(messagingTemplate).convertAndSend(eq("/topic/conversation." + conversationId), eventArgumentCaptor.capture());
+
+        MessageEventDTO event = eventArgumentCaptor.getValue();
+
+        assertEquals("EDIT", event.getType());
+        assertEquals(conversationId, event.getConversationId());
+        assertEquals(messageId, event.getMessageId());
+        assertSame(responseDTO, event.getMessage());
+
+        verify(messageRepository).findById(messageId);
+        verify(messageRepository).save(message);
+        verify(messageMapper).toMessageResponseDTO(message);
+    }
 }
