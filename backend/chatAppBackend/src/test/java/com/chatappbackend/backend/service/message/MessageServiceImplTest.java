@@ -78,6 +78,8 @@ public class MessageServiceImplTest {
     private ArgumentCaptor<MessageDelete> messageDeleteArgumentCaptor;
     @Captor
     private ArgumentCaptor<MessageRead> messageReadArgumentCaptor;
+    @Captor
+    private ArgumentCaptor<MessageDelivery> messageDeliveryArgumentCaptor;
 
     @BeforeEach
     void setUp(){
@@ -971,5 +973,165 @@ public class MessageServiceImplTest {
         verify(messagingTemplate).convertAndSend("/queue/user." + otherUser.getId(), event);
         verify(messageReadRepository).save(any(MessageRead.class));
         verify(messageRepository).save(message);
+    }
+
+    //Method: markMessageAsDelivered
+
+    @Test
+    void markMessageAsDelivered_throws_when_user_not_found(){
+        Long userId = user.getId();
+        Long messageId = message.getId();
+
+        when(userRepository.findById(userId)).thenReturn(Optional.empty());
+
+        ResourceNotFoundException exception = assertThrows(ResourceNotFoundException.class, () -> messageService.markMessageAsDelivered(userId, messageId));
+
+        assertEquals("User not found", exception.getMessage());
+
+        verify(userRepository).findById(userId);
+        verifyNoInteractions(messageRepository, messageDeliveryRepository, conversationParticipantRepository, messagingTemplate);
+    }
+
+    @Test
+    void markMessageAsDelivered_throws_when_message_not_found(){
+        Long userId = user.getId();
+        Long messageId = message.getId();
+
+        when(userRepository.findById(userId)).thenReturn(Optional.of(user));
+        when(messageRepository.findByIdForUpdate(messageId)).thenReturn(Optional.empty());
+
+        ResourceNotFoundException exception = assertThrows(ResourceNotFoundException.class, () -> messageService.markMessageAsDelivered(userId, messageId));
+
+        assertEquals("Message not found", exception.getMessage());
+
+        verify(messageRepository).findByIdForUpdate(messageId);
+        verifyNoInteractions(messageDeliveryRepository, conversationParticipantRepository, messagingTemplate);
+    }
+
+    @Test
+    void markMessageAsDelivered_throws_when_delivery_cannot_be_saved(){
+        message.setSender(otherUser);
+
+        Long userId = user.getId();
+        Long messageId = message.getId();
+
+        when(userRepository.findById(userId)).thenReturn(Optional.of(user));
+        when(messageRepository.findByIdForUpdate(messageId)).thenReturn(Optional.of(message));
+        when(messageDeliveryRepository.save(any(MessageDelivery.class))).thenThrow(new DataIntegrityViolationException("duplicate"));
+
+        BadRequestException exception = assertThrows(BadRequestException.class, () -> messageService.markMessageAsDelivered(userId, messageId));
+
+        assertEquals("Couldn't save message", exception.getMessage());
+
+        verify(messageDeliveryRepository).save(any(MessageDelivery.class));
+        verify(messageDeliveryRepository, never()).countByMessage(any(Message.class));
+        verify(messageRepository, never()).save(any(Message.class));
+        verifyNoInteractions(conversationParticipantRepository, messagingTemplate);
+    }
+
+    @Test
+    void markMessageAsDelivered_keeps_status_when_not_all_participants_received(){
+        message.setSender(otherUser);
+        message.setStatus("sent");
+
+        Long userId = user.getId();
+        Long messageId = message.getId();
+        Long conversationId = conversation.getId();
+
+        when(userRepository.findById(userId)).thenReturn(Optional.of(user));
+        when(messageRepository.findByIdForUpdate(messageId)).thenReturn(Optional.of(message));
+        when(conversationParticipantRepository.countActiveOtherParticipants(conversationId, otherUser.getId())).thenReturn(2L);
+        when(messageDeliveryRepository.countByMessage(message)).thenReturn(1L);
+
+        messageService.markMessageAsDelivered(userId, messageId);
+
+        verify(messageDeliveryRepository).save(messageDeliveryArgumentCaptor.capture());
+
+        MessageDelivery result = messageDeliveryArgumentCaptor.getValue();
+
+        assertSame(message, result.getMessage());
+        assertSame(user, result.getUser());
+        assertNotNull(result.getDeliveredAt());
+        assertEquals("sent", message.getStatus());
+
+        verify(messageRepository, never()).save(any(Message.class));
+        verifyNoInteractions(messagingTemplate);
+    }
+
+    @Test
+    void markMessageAsDelivered_keeps_status_when_message_already_read(){
+        message.setSender(otherUser);
+        message.setStatus("read");
+
+        Long userId = user.getId();
+        Long messageId = message.getId();
+        Long conversationId = conversation.getId();
+
+        when(userRepository.findById(userId)).thenReturn(Optional.of(user));
+        when(messageRepository.findByIdForUpdate(messageId)).thenReturn(Optional.of(message));
+        when(conversationParticipantRepository.countActiveOtherParticipants(conversationId, otherUser.getId())).thenReturn(1L);
+        when(messageDeliveryRepository.countByMessage(message)).thenReturn(1L);
+
+        messageService.markMessageAsDelivered(userId, messageId);
+
+        assertEquals("read", message.getStatus());
+
+        verify(messageDeliveryRepository).save(any(MessageDelivery.class));
+        verify(messageRepository, never()).save(any(Message.class));
+        verifyNoInteractions(messagingTemplate);
+    }
+
+    @Test
+    void markMessageAsDelivered_marks_message_as_delivered_successfully(){
+        message.setSender(otherUser);
+        message.setStatus("sent");
+
+        Long userId = user.getId();
+        Long messageId = message.getId();
+        Long conversationId = conversation.getId();
+
+        when(userRepository.findById(userId)).thenReturn(Optional.of(user));
+        when(messageRepository.findByIdForUpdate(messageId)).thenReturn(Optional.of(message));
+        when(conversationParticipantRepository.countActiveOtherParticipants(conversationId, otherUser.getId())).thenReturn(1L);
+        when(messageDeliveryRepository.countByMessage(message)).thenReturn(1L);
+
+        messageService.markMessageAsDelivered(userId, messageId);
+
+        assertEquals("delivered", message.getStatus());
+
+        verify(messagingTemplate).convertAndSend(eq("/topic/conversation." + conversationId), eventArgumentCaptor.capture());
+
+        MessageEventDTO event = eventArgumentCaptor.getValue();
+
+        assertEquals("STATUS", event.getType());
+        assertEquals("delivered", event.getStatus());
+        assertEquals(List.of(messageId), event.getMessageIds());
+        assertEquals(conversationId, event.getConversationId());
+
+        verify(messagingTemplate).convertAndSend("/queue/user." + otherUser.getId(), event);
+        verify(messageRepository).save(message);
+    }
+
+    @Test
+    void markMessageAsDelivered_marks_message_as_delivered_when_status_is_unknown(){
+        message.setSender(otherUser);
+        message.setStatus("unknown");
+
+        Long userId = user.getId();
+        Long messageId = message.getId();
+        Long conversationId = conversation.getId();
+
+        when(userRepository.findById(userId)).thenReturn(Optional.of(user));
+        when(messageRepository.findByIdForUpdate(messageId)).thenReturn(Optional.of(message));
+        when(conversationParticipantRepository.countActiveOtherParticipants(conversationId, otherUser.getId())).thenReturn(1L);
+        when(messageDeliveryRepository.countByMessage(message)).thenReturn(1L);
+
+        messageService.markMessageAsDelivered(userId, messageId);
+
+        assertEquals("delivered", message.getStatus());
+
+        verify(messageRepository).save(message);
+        verify(messagingTemplate).convertAndSend(eq("/topic/conversation." + conversationId), any(MessageEventDTO.class));
+        verify(messagingTemplate).convertAndSend(eq("/queue/user." + otherUser.getId()), any(MessageEventDTO.class));
     }
 }
