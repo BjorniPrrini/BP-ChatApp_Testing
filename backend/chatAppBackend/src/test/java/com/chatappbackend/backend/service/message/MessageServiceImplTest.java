@@ -113,6 +113,7 @@ public class MessageServiceImplTest {
         message.setId(50L);
         message.setConversation(conversation);
         message.setSender(user);
+        message.setSentAt(LocalDateTime.now());
     }
 
     //Method: sendMessage
@@ -672,6 +673,81 @@ public class MessageServiceImplTest {
         verify(messageDeleteRepository).save(any(MessageDelete.class));
         verify(messageDeleteRepository).countByMessage(message);
         verify(conversationParticipantRepository).countByConversationId(conversationId);
+        verify(messageRepository).delete(message);
+    }
+
+    //Method: deleteMessageForEveryone
+
+    @Test
+    void deleteMessageForEveryone_throws_when_message_not_found(){
+        Long userId = user.getId();
+        Long messageId = message.getId();
+
+        when(messageRepository.findById(messageId)).thenReturn(Optional.empty());
+
+        ResourceNotFoundException exception = assertThrows(ResourceNotFoundException.class, () -> messageService.deleteMessageForEveryone(userId, messageId));
+
+        assertEquals("Message not found", exception.getMessage());
+
+        verify(messageRepository).findById(messageId);
+        verify(messageRepository, never()).delete(any(Message.class));
+        verifyNoInteractions(messagingTemplate);
+    }
+
+    @Test
+    void deleteMessageForEveryone_throws_when_user_is_not_sender(){
+        Long userId = otherUser.getId();
+        Long messageId = message.getId();
+
+        when(messageRepository.findById(messageId)).thenReturn(Optional.of(message));
+
+        ForbiddenException exception = assertThrows(ForbiddenException.class, () -> messageService.deleteMessageForEveryone(userId, messageId));
+
+        assertEquals("You can only delete your own message", exception.getMessage());
+
+        verify(messageRepository).findById(messageId);
+        verify(messageRepository, never()).delete(any(Message.class));
+        verifyNoInteractions(messagingTemplate);
+    }
+
+    @Test
+    void deleteMessageForEveryone_throws_when_time_limit_passed(){
+        message.setSentAt(LocalDateTime.now().minusMinutes(2));
+
+        Long userId = user.getId();
+        Long messageId = message.getId();
+
+        when(messageRepository.findById(messageId)).thenReturn(Optional.of(message));
+
+        BadRequestException exception = assertThrows(BadRequestException.class, () -> messageService.deleteMessageForEveryone(userId, messageId));
+
+        assertEquals("You can't delete a message after 1 minutes", exception.getMessage());
+
+        verify(messageRepository).findById(messageId);
+        verify(messageRepository, never()).delete(any(Message.class));
+        verifyNoInteractions(messagingTemplate);
+    }
+
+    @Test
+    void deleteMessageForEveryone_deletes_message_successfully(){
+        Long userId = user.getId();
+        Long messageId = message.getId();
+        Long conversationId = conversation.getId();
+
+        when(messageRepository.findById(messageId)).thenReturn(Optional.of(message));
+
+        messageService.deleteMessageForEveryone(userId, messageId);
+
+        verify(messagingTemplate).convertAndSend(eq("/topic/conversation." + conversationId), eventArgumentCaptor.capture());
+
+        MessageEventDTO event = eventArgumentCaptor.getValue();
+
+        assertEquals("DELETE", event.getType());
+        assertEquals(conversationId, event.getConversationId());
+        assertEquals(messageId, event.getMessageId());
+        assertNull(event.getMessage());
+
+        verify(messageRepository).findById(messageId);
         verify(messageRepository).delete(message);
     }
 }
