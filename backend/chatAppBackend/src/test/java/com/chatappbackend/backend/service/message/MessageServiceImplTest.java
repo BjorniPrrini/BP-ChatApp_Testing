@@ -19,6 +19,7 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Captor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
 
@@ -75,6 +76,8 @@ public class MessageServiceImplTest {
     private ArgumentCaptor<MessageEventDTO> eventArgumentCaptor;
     @Captor
     private ArgumentCaptor<MessageDelete> messageDeleteArgumentCaptor;
+    @Captor
+    private ArgumentCaptor<MessageRead> messageReadArgumentCaptor;
 
     @BeforeEach
     void setUp(){
@@ -832,5 +835,141 @@ public class MessageServiceImplTest {
         verify(messageRepository).findById(messageId);
         verify(messageRepository).save(message);
         verify(messageMapper).toMessageResponseDTO(message);
+    }
+
+    //Method: markConversationAsRead
+
+    @Test
+    void markConversationAsRead_throws_when_user_not_found(){
+        Long userId = user.getId();
+        Long conversationId = conversation.getId();
+
+        when(userRepository.findById(userId)).thenReturn(Optional.empty());
+
+        ResourceNotFoundException exception = assertThrows(ResourceNotFoundException.class, () -> messageService.markConversationAsRead(userId, conversationId));
+
+        assertEquals("User not found", exception.getMessage());
+
+        verify(userRepository).findById(userId);
+        verifyNoInteractions(messageRepository, messageReadRepository, conversationParticipantRepository, messagingTemplate);
+    }
+
+    @Test
+    void markConversationAsRead_does_nothing_when_no_unread_messages(){
+        Long userId = user.getId();
+        Long conversationId = conversation.getId();
+
+        when(userRepository.findById(userId)).thenReturn(Optional.of(user));
+        when(messageRepository.findUnreadMessageIds(conversationId, userId)).thenReturn(List.of());
+
+        messageService.markConversationAsRead(userId, conversationId);
+
+        verify(messageRepository).findUnreadMessageIds(conversationId, userId);
+        verify(messageRepository, never()).findByIdForUpdate(anyLong());
+        verifyNoInteractions(messageReadRepository, conversationParticipantRepository, messagingTemplate);
+    }
+
+    @Test
+    void markConversationAsRead_throws_when_message_not_found(){
+        Long userId = user.getId();
+        Long conversationId = conversation.getId();
+        Long messageId = message.getId();
+
+        when(userRepository.findById(userId)).thenReturn(Optional.of(user));
+        when(messageRepository.findUnreadMessageIds(conversationId, userId)).thenReturn(List.of(messageId));
+        when(messageRepository.findByIdForUpdate(messageId)).thenReturn(Optional.empty());
+
+        ResourceNotFoundException exception = assertThrows(ResourceNotFoundException.class, () -> messageService.markConversationAsRead(userId, conversationId));
+
+        assertEquals("Message not found", exception.getMessage());
+
+        verify(messageRepository).findByIdForUpdate(messageId);
+        verifyNoInteractions(messageReadRepository, conversationParticipantRepository, messagingTemplate);
+    }
+
+    @Test
+    void markConversationAsRead_throws_when_read_cannot_be_saved(){
+        message.setSender(otherUser);
+
+        Long userId = user.getId();
+        Long conversationId = conversation.getId();
+        Long messageId = message.getId();
+
+        when(userRepository.findById(userId)).thenReturn(Optional.of(user));
+        when(messageRepository.findUnreadMessageIds(conversationId, userId)).thenReturn(List.of(messageId));
+        when(messageRepository.findByIdForUpdate(messageId)).thenReturn(Optional.of(message));
+        when(messageReadRepository.save(any(MessageRead.class))).thenThrow(new DataIntegrityViolationException("duplicate"));
+
+        BadRequestException exception = assertThrows(BadRequestException.class, () -> messageService.markConversationAsRead(userId, conversationId));
+
+        assertEquals("Couldn't save message", exception.getMessage());
+
+        verify(messageReadRepository).save(any(MessageRead.class));
+        verify(messageReadRepository, never()).countByMessage(any(Message.class));
+        verify(messageRepository, never()).save(any(Message.class));
+        verifyNoInteractions(conversationParticipantRepository, messagingTemplate);
+    }
+
+    @Test
+    void markConversationAsRead_keeps_status_when_not_all_participants_read(){
+        message.setSender(otherUser);
+        message.setStatus("sent");
+
+        Long userId = user.getId();
+        Long conversationId = conversation.getId();
+        Long messageId = message.getId();
+
+        when(userRepository.findById(userId)).thenReturn(Optional.of(user));
+        when(messageRepository.findUnreadMessageIds(conversationId, userId)).thenReturn(List.of(messageId));
+        when(messageRepository.findByIdForUpdate(messageId)).thenReturn(Optional.of(message));
+        when(conversationParticipantRepository.countActiveOtherParticipants(conversationId, otherUser.getId())).thenReturn(2L);
+        when(messageReadRepository.countByMessage(message)).thenReturn(1L);
+
+        messageService.markConversationAsRead(userId, conversationId);
+
+        verify(messageReadRepository).save(messageReadArgumentCaptor.capture());
+
+        MessageRead result = messageReadArgumentCaptor.getValue();
+
+        assertSame(message, result.getMessage());
+        assertSame(user, result.getUser());
+        assertNotNull(result.getReadAt());
+        assertEquals("sent", message.getStatus());
+
+        verify(messageRepository, never()).save(any(Message.class));
+        verifyNoInteractions(messagingTemplate);
+    }
+
+    @Test
+    void markConversationAsRead_marks_message_as_read_when_all_participants_read(){
+        message.setSender(otherUser);
+        message.setStatus("sent");
+
+        Long userId = user.getId();
+        Long conversationId = conversation.getId();
+        Long messageId = message.getId();
+
+        when(userRepository.findById(userId)).thenReturn(Optional.of(user));
+        when(messageRepository.findUnreadMessageIds(conversationId, userId)).thenReturn(List.of(messageId));
+        when(messageRepository.findByIdForUpdate(messageId)).thenReturn(Optional.of(message));
+        when(conversationParticipantRepository.countActiveOtherParticipants(conversationId, otherUser.getId())).thenReturn(1L);
+        when(messageReadRepository.countByMessage(message)).thenReturn(1L);
+
+        messageService.markConversationAsRead(userId, conversationId);
+
+        assertEquals("read", message.getStatus());
+
+        verify(messagingTemplate).convertAndSend(eq("/topic/conversation." + conversationId), eventArgumentCaptor.capture());
+
+        MessageEventDTO event = eventArgumentCaptor.getValue();
+
+        assertEquals("STATUS", event.getType());
+        assertEquals("read", event.getStatus());
+        assertEquals(List.of(messageId), event.getMessageIds());
+        assertEquals(conversationId, event.getConversationId());
+
+        verify(messagingTemplate).convertAndSend("/queue/user." + otherUser.getId(), event);
+        verify(messageReadRepository).save(any(MessageRead.class));
+        verify(messageRepository).save(message);
     }
 }
