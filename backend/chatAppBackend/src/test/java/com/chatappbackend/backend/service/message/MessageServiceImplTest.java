@@ -1,0 +1,453 @@
+package com.chatappbackend.backend.service.message;
+
+import com.chatappbackend.backend.dto.message.MessageEventDTO;
+import com.chatappbackend.backend.dto.message.MessageRequestDTO;
+import com.chatappbackend.backend.dto.message.MessageResponseDTO;
+import com.chatappbackend.backend.entity.Conversation;
+import com.chatappbackend.backend.entity.ConversationParticipant;
+import com.chatappbackend.backend.entity.Message;
+import com.chatappbackend.backend.entity.User;
+import com.chatappbackend.backend.exception.BadRequestException;
+import com.chatappbackend.backend.exception.ForbiddenException;
+import com.chatappbackend.backend.exception.ResourceNotFoundException;
+import com.chatappbackend.backend.mapper.MessageMapper;
+import com.chatappbackend.backend.repository.*;
+import com.chatappbackend.backend.service.blocked.BlockedUserService;
+
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
+import org.mockito.Captor;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.messaging.simp.SimpMessagingTemplate;
+
+import java.time.LocalDateTime;
+import java.util.List;
+import java.util.Optional;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
+
+@ExtendWith(MockitoExtension.class)
+public class MessageServiceImplTest {
+    @Mock
+    private UserRepository userRepository;
+    @Mock
+    private ConversationRepository conversationRepository;
+    @Mock
+    private MessageRepository messageRepository;
+    @Mock
+    private MessageDeleteRepository messageDeleteRepository;
+    @Mock
+    private ConversationParticipantRepository conversationParticipantRepository;
+    @Mock
+    private BlockedUserService blockedUserService;
+    @Mock
+    private FriendRequestRepository friendRequestRepository;
+    @Mock
+    private SimpMessagingTemplate messagingTemplate;
+    @Mock
+    private MessageMapper messageMapper;
+    @Mock
+    private MessageDeliveryRepository messageDeliveryRepository;
+    @Mock
+    private MessageReadRepository messageReadRepository;
+    @Mock
+    private MessageEmbeddingWriter messageEmbeddingWriter;
+
+    private MessageServiceImpl messageService;
+    User user;
+    User otherUser;
+    Conversation conversation;
+    ConversationParticipant senderParticipant;
+    MessageRequestDTO request;
+    User thirdUser;
+    User fourthUser;
+    Message savedMessage;
+    MessageResponseDTO responseDTO;
+
+    @Captor
+    private ArgumentCaptor<Message> messageArgumentCaptor;
+    @Captor
+    private ArgumentCaptor<MessageEventDTO> eventArgumentCaptor;
+
+    @BeforeEach
+    void setUp(){
+        messageService = new MessageServiceImpl(userRepository, conversationRepository, messageRepository, messageDeleteRepository, conversationParticipantRepository, blockedUserService, friendRequestRepository, messagingTemplate, messageMapper, messageDeliveryRepository, messageReadRepository, messageEmbeddingWriter);
+
+        user = new User();
+        user.setId(1L);
+
+        otherUser = new User();
+        otherUser.setId(2L);
+
+        conversation = new Conversation();
+        conversation.setId(10L);
+        conversation.setIsGroup(false);
+
+        senderParticipant = new ConversationParticipant();
+
+        request = new MessageRequestDTO();
+        request.setConversationId(conversation.getId());
+        request.setMessage("new message");
+
+        thirdUser = new User();
+        thirdUser.setId(3L);
+
+        fourthUser = new User();
+        fourthUser.setId(4L);
+
+        savedMessage = new Message();
+        savedMessage.setId(100L);
+
+        responseDTO = new MessageResponseDTO();
+        responseDTO.setId(savedMessage.getId());
+    }
+
+    //Method: sendMessage
+
+    @Test
+    void sendMessage_throws_when_user_not_found(){
+        Long userId = user.getId();
+
+        when(userRepository.findById(userId)).thenReturn(Optional.empty());
+
+        ResourceNotFoundException exception = assertThrows(ResourceNotFoundException.class, () -> messageService.sendMessage(userId, request));
+
+        assertEquals("User not found", exception.getMessage());
+
+        verify(userRepository).findById(userId);
+        verifyNoInteractions(conversationRepository, messageRepository, messageDeleteRepository, conversationParticipantRepository, blockedUserService, friendRequestRepository, messagingTemplate, messageMapper, messageDeliveryRepository, messageReadRepository, messageEmbeddingWriter);
+    }
+
+    @Test
+    void sendMessage_throws_when_conversation_not_found(){
+        Long userId = user.getId();
+        Long conversationId = conversation.getId();
+
+        when(userRepository.findById(userId)).thenReturn(Optional.of(user));
+        when(conversationRepository.findById(conversationId)).thenReturn(Optional.empty());
+
+        ResourceNotFoundException exception = assertThrows(ResourceNotFoundException.class, () -> messageService.sendMessage(userId, request));
+
+        assertEquals("Conversation not found", exception.getMessage());
+
+        verify(userRepository).findById(userId);
+        verify(conversationRepository).findById(conversationId);
+        verifyNoInteractions(conversationParticipantRepository, blockedUserService, friendRequestRepository, messageRepository, messagingTemplate, messageMapper, messageEmbeddingWriter);
+    }
+
+    @Test
+    void sendMessage_throws_when_sender_participant_not_found(){
+        Long userId = user.getId();
+        Long conversationId = conversation.getId();
+
+        when(userRepository.findById(userId)).thenReturn(Optional.of(user));
+        when(conversationRepository.findById(conversationId)).thenReturn(Optional.of(conversation));
+        when(conversationParticipantRepository.findOtherParticipants(conversationId, userId)).thenReturn(List.of(otherUser));
+        when(conversationParticipantRepository.findByConversationIdAndUserId(conversationId, userId)).thenReturn(Optional.empty());
+
+        ResourceNotFoundException exception = assertThrows(ResourceNotFoundException.class, () -> messageService.sendMessage(userId, request));
+
+        assertEquals("Participant not found", exception.getMessage());
+
+        verify(conversationParticipantRepository).findByConversationIdAndUserId(conversationId, userId);
+        verify(conversationParticipantRepository, never()).restoreForUser(anyLong(), anyLong());
+        verifyNoInteractions(blockedUserService, friendRequestRepository, messageRepository, messagingTemplate, messageMapper, messageEmbeddingWriter);
+    }
+
+    @Test
+    void sendMessage_throws_when_sender_left_conversation(){
+        senderParticipant.setLeftAt(LocalDateTime.now());
+
+        Long userId = user.getId();
+        Long conversationId = conversation.getId();
+
+        when(userRepository.findById(userId)).thenReturn(Optional.of(user));
+        when(conversationRepository.findById(conversationId)).thenReturn(Optional.of(conversation));
+        when(conversationParticipantRepository.findOtherParticipants(conversationId, userId)).thenReturn(List.of(otherUser));
+        when(conversationParticipantRepository.findByConversationIdAndUserId(conversationId, userId)).thenReturn(Optional.of(senderParticipant));
+
+        ForbiddenException exception = assertThrows(ForbiddenException.class, () -> messageService.sendMessage(userId, request));
+
+        assertEquals("You are not part of this conversation anymore", exception.getMessage());
+
+        verify(conversationParticipantRepository, never()).restoreForUser(anyLong(), anyLong());
+        verifyNoInteractions(blockedUserService, friendRequestRepository, messageRepository, messagingTemplate, messageMapper, messageEmbeddingWriter);
+    }
+
+    @Test
+    void sendMessage_throws_when_no_other_participants(){
+        Long userId = user.getId();
+        Long conversationId = conversation.getId();
+
+        when(userRepository.findById(userId)).thenReturn(Optional.of(user));
+        when(conversationRepository.findById(conversationId)).thenReturn(Optional.of(conversation));
+        when(conversationParticipantRepository.findOtherParticipants(conversationId, userId)).thenReturn(List.of());
+        when(conversationParticipantRepository.findByConversationIdAndUserId(conversationId, userId)).thenReturn(Optional.of(senderParticipant));
+
+        ResourceNotFoundException exception = assertThrows(ResourceNotFoundException.class, () -> messageService.sendMessage(userId, request));
+
+        assertEquals("Participant not found", exception.getMessage());
+
+        verify(conversationParticipantRepository).findOtherParticipants(conversationId, userId);
+        verify(conversationParticipantRepository, never()).restoreForUser(anyLong(), anyLong());
+        verifyNoInteractions(blockedUserService, friendRequestRepository, messageRepository, messagingTemplate, messageMapper, messageEmbeddingWriter);
+    }
+
+    @Test
+    void sendMessage_throws_when_users_are_blocked(){
+        Long userId = user.getId();
+        Long otherUserId = otherUser.getId();
+        Long conversationId = conversation.getId();
+
+        when(userRepository.findById(userId)).thenReturn(Optional.of(user));
+        when(conversationRepository.findById(conversationId)).thenReturn(Optional.of(conversation));
+        when(conversationParticipantRepository.findOtherParticipants(conversationId, userId)).thenReturn(List.of(otherUser));
+        when(conversationParticipantRepository.findByConversationIdAndUserId(conversationId, userId)).thenReturn(Optional.of(senderParticipant));
+        when(blockedUserService.isBlocked(userId, otherUserId)).thenReturn(true);
+
+        BadRequestException exception = assertThrows(BadRequestException.class, () -> messageService.sendMessage(userId, request));
+
+        assertEquals("Cannot send message to this user", exception.getMessage());
+
+        verify(blockedUserService).isBlocked(userId, otherUserId);
+        verify(conversationParticipantRepository, never()).restoreForUser(anyLong(), anyLong());
+        verifyNoInteractions(friendRequestRepository, messageRepository, messagingTemplate, messageMapper, messageEmbeddingWriter);
+    }
+
+    @Test
+    void sendMessage_throws_when_users_are_not_friends(){
+        Long userId = user.getId();
+        Long otherUserId = otherUser.getId();
+        Long conversationId = conversation.getId();
+
+        when(userRepository.findById(userId)).thenReturn(Optional.of(user));
+        when(conversationRepository.findById(conversationId)).thenReturn(Optional.of(conversation));
+        when(conversationParticipantRepository.findOtherParticipants(conversationId, userId)).thenReturn(List.of(otherUser));
+        when(conversationParticipantRepository.findByConversationIdAndUserId(conversationId, userId)).thenReturn(Optional.of(senderParticipant));
+        when(blockedUserService.isBlocked(userId, otherUserId)).thenReturn(false);
+        when(friendRequestRepository.areFriends(userId, otherUserId)).thenReturn(false);
+
+        BadRequestException exception = assertThrows(BadRequestException.class, () -> messageService.sendMessage(userId, request));
+
+        assertEquals("You must be friends to message this user", exception.getMessage());
+
+        verify(blockedUserService).isBlocked(userId, otherUserId);
+        verify(friendRequestRepository).areFriends(userId, otherUserId);
+        verify(conversationParticipantRepository, never()).restoreForUser(anyLong(), anyLong());
+        verifyNoInteractions(messageRepository, messagingTemplate, messageMapper, messageEmbeddingWriter);
+    }
+
+    @Test
+    void sendMessage_throws_when_reply_message_not_found(){
+        request.setReplyToId(50L);
+
+        Long userId = user.getId();
+        Long otherUserId = otherUser.getId();
+        Long conversationId = conversation.getId();
+        Long replyToId = request.getReplyToId();
+
+        when(userRepository.findById(userId)).thenReturn(Optional.of(user));
+        when(conversationRepository.findById(conversationId)).thenReturn(Optional.of(conversation));
+        when(conversationParticipantRepository.findOtherParticipants(conversationId, userId)).thenReturn(List.of(otherUser));
+        when(conversationParticipantRepository.findByConversationIdAndUserId(conversationId, userId)).thenReturn(Optional.of(senderParticipant));
+        when(blockedUserService.isBlocked(userId, otherUserId)).thenReturn(false);
+        when(friendRequestRepository.areFriends(userId, otherUserId)).thenReturn(true);
+        when(messageRepository.findById(replyToId)).thenReturn(Optional.empty());
+
+        ResourceNotFoundException exception = assertThrows(ResourceNotFoundException.class, () -> messageService.sendMessage(userId, request));
+
+        assertEquals("Message not found", exception.getMessage());
+
+        verify(conversationParticipantRepository).restoreForUser(conversationId, otherUserId);
+        verify(messageRepository).findById(replyToId);
+        verify(messageRepository, never()).save(any(Message.class));
+        verifyNoInteractions(messagingTemplate, messageMapper, messageEmbeddingWriter);
+    }
+
+    @Test
+    void sendMessage_throws_when_reply_belongs_to_another_conversation(){
+        request.setReplyToId(50L);
+
+        Conversation otherConversation = new Conversation();
+        otherConversation.setId(11L);
+
+        Message replyTo = new Message();
+        replyTo.setConversation(otherConversation);
+
+        Long userId = user.getId();
+        Long otherUserId = otherUser.getId();
+        Long conversationId = conversation.getId();
+        Long replyToId = request.getReplyToId();
+
+        when(userRepository.findById(userId)).thenReturn(Optional.of(user));
+        when(conversationRepository.findById(conversationId)).thenReturn(Optional.of(conversation));
+        when(conversationParticipantRepository.findOtherParticipants(conversationId, userId)).thenReturn(List.of(otherUser));
+        when(conversationParticipantRepository.findByConversationIdAndUserId(conversationId, userId)).thenReturn(Optional.of(senderParticipant));
+        when(blockedUserService.isBlocked(userId, otherUserId)).thenReturn(false);
+        when(friendRequestRepository.areFriends(userId, otherUserId)).thenReturn(true);
+        when(messageRepository.findById(replyToId)).thenReturn(Optional.of(replyTo));
+
+        BadRequestException exception = assertThrows(BadRequestException.class, () -> messageService.sendMessage(userId, request));
+
+        assertEquals("Reply message does not belong to this conversation", exception.getMessage());
+
+        verify(conversationParticipantRepository).restoreForUser(conversationId, otherUserId);
+        verify(messageRepository).findById(replyToId);
+        verify(messageRepository, never()).save(any(Message.class));
+        verifyNoInteractions(messagingTemplate, messageMapper, messageEmbeddingWriter);
+    }
+
+    @Test
+    void sendMessage_sends_direct_message_successfully(){
+        Long userId = user.getId();
+        Long otherUserId = otherUser.getId();
+        Long conversationId = conversation.getId();
+
+        when(userRepository.findById(userId)).thenReturn(Optional.of(user));
+        when(conversationRepository.findById(conversationId)).thenReturn(Optional.of(conversation));
+        when(conversationParticipantRepository.findOtherParticipants(conversationId, userId)).thenReturn(List.of(otherUser));
+        when(conversationParticipantRepository.findByConversationIdAndUserId(conversationId, userId)).thenReturn(Optional.of(senderParticipant));
+        when(blockedUserService.isBlocked(userId, otherUserId)).thenReturn(false);
+        when(friendRequestRepository.areFriends(userId, otherUserId)).thenReturn(true);
+        when(messageRepository.save(any(Message.class))).thenReturn(savedMessage);
+        when(messageMapper.toMessageResponseDTO(savedMessage)).thenReturn(responseDTO);
+
+        MessageResponseDTO response = messageService.sendMessage(userId, request);
+
+        verify(messageRepository).save(messageArgumentCaptor.capture());
+
+        Message result = messageArgumentCaptor.getValue();
+
+        assertSame(responseDTO, response);
+        assertEquals(request.getMessage(), result.getMessage());
+        assertSame(user, result.getSender());
+        assertSame(conversation, result.getConversation());
+        assertEquals("sent", result.getStatus());
+        assertNotNull(result.getSentAt());
+        assertNull(result.getReplyTo());
+
+        verify(messagingTemplate).convertAndSend(eq("/topic/conversation." + conversationId), eventArgumentCaptor.capture());
+
+        MessageEventDTO event = eventArgumentCaptor.getValue();
+
+        assertEquals("NEW", event.getType());
+        assertEquals(conversationId, event.getConversationId());
+        assertEquals(responseDTO.getId(), event.getMessageId());
+        assertSame(responseDTO, event.getMessage());
+
+        verify(messagingTemplate).convertAndSend(eq("/queue/user." + otherUserId), any(MessageEventDTO.class));
+        verify(blockedUserService).isBlocked(userId, otherUserId);
+        verify(friendRequestRepository).areFriends(userId, otherUserId);
+        verify(conversationParticipantRepository).restoreForUser(conversationId, otherUserId);
+        verify(messageRepository, never()).findById(anyLong());
+        verify(messageEmbeddingWriter).embedMessage(savedMessage.getId());
+    }
+
+    @Test
+    void sendMessage_sends_direct_reply_successfully(){
+        request.setReplyToId(50L);
+
+        Message replyTo = new Message();
+        replyTo.setConversation(conversation);
+
+        Long userId = user.getId();
+        Long otherUserId = otherUser.getId();
+        Long conversationId = conversation.getId();
+        Long replyToId = request.getReplyToId();
+
+        when(userRepository.findById(userId)).thenReturn(Optional.of(user));
+        when(conversationRepository.findById(conversationId)).thenReturn(Optional.of(conversation));
+        when(conversationParticipantRepository.findOtherParticipants(conversationId, userId)).thenReturn(List.of(otherUser));
+        when(conversationParticipantRepository.findByConversationIdAndUserId(conversationId, userId)).thenReturn(Optional.of(senderParticipant));
+        when(blockedUserService.isBlocked(userId, otherUserId)).thenReturn(false);
+        when(friendRequestRepository.areFriends(userId, otherUserId)).thenReturn(true);
+        when(messageRepository.findById(replyToId)).thenReturn(Optional.of(replyTo));
+        when(messageRepository.save(any(Message.class))).thenReturn(savedMessage);
+        when(messageMapper.toMessageResponseDTO(savedMessage)).thenReturn(responseDTO);
+
+        MessageResponseDTO response = messageService.sendMessage(userId, request);
+
+        verify(messageRepository).save(messageArgumentCaptor.capture());
+
+        Message result = messageArgumentCaptor.getValue();
+
+        assertSame(responseDTO, response);
+        assertSame(replyTo, result.getReplyTo());
+
+        verify(messageRepository).findById(replyToId);
+        verify(conversationParticipantRepository).restoreForUser(conversationId, otherUserId);
+        verify(messagingTemplate).convertAndSend(eq("/topic/conversation." + conversationId), any(MessageEventDTO.class));
+        verify(messagingTemplate).convertAndSend(eq("/queue/user." + otherUserId), any(MessageEventDTO.class));
+        verify(messageEmbeddingWriter).embedMessage(savedMessage.getId());
+    }
+
+    @Test
+    void sendMessage_sends_group_message_successfully(){
+        conversation.setIsGroup(true);
+
+        Long userId = user.getId();
+        Long conversationId = conversation.getId();
+
+        when(userRepository.findById(userId)).thenReturn(Optional.of(user));
+        when(conversationRepository.findById(conversationId)).thenReturn(Optional.of(conversation));
+        when(conversationParticipantRepository.findOtherParticipants(conversationId, userId)).thenReturn(List.of(otherUser, thirdUser, fourthUser));
+        when(conversationParticipantRepository.findByConversationIdAndUserId(conversationId, userId)).thenReturn(Optional.of(senderParticipant));
+        when(messageRepository.save(any(Message.class))).thenReturn(savedMessage);
+        when(messageMapper.toMessageResponseDTO(savedMessage)).thenReturn(responseDTO);
+
+        MessageResponseDTO response = messageService.sendMessage(userId, request);
+
+        assertSame(responseDTO, response);
+
+        verify(conversationParticipantRepository).restoreForUser(conversationId, otherUser.getId());
+        verify(conversationParticipantRepository).restoreForUser(conversationId, thirdUser.getId());
+        verify(conversationParticipantRepository).restoreForUser(conversationId, fourthUser.getId());
+        verify(messagingTemplate).convertAndSend(eq("/topic/conversation." + conversationId), any(MessageEventDTO.class));
+        verify(messagingTemplate).convertAndSend(eq("/queue/user." + otherUser.getId()), any(MessageEventDTO.class));
+        verify(messagingTemplate).convertAndSend(eq("/queue/user." + thirdUser.getId()), any(MessageEventDTO.class));
+        verify(messagingTemplate).convertAndSend(eq("/queue/user." + fourthUser.getId()), any(MessageEventDTO.class));
+        verify(messageEmbeddingWriter).embedMessage(savedMessage.getId());
+        verifyNoInteractions(blockedUserService, friendRequestRepository);
+    }
+
+    @Test
+    void sendMessage_sends_group_reply_successfully(){
+        conversation.setIsGroup(true);
+        request.setReplyToId(50L);
+
+        Message replyTo = new Message();
+        replyTo.setConversation(conversation);
+
+        Long userId = user.getId();
+        Long conversationId = conversation.getId();
+        Long replyToId = request.getReplyToId();
+
+        when(userRepository.findById(userId)).thenReturn(Optional.of(user));
+        when(conversationRepository.findById(conversationId)).thenReturn(Optional.of(conversation));
+        when(conversationParticipantRepository.findOtherParticipants(conversationId, userId)).thenReturn(List.of(otherUser));
+        when(conversationParticipantRepository.findByConversationIdAndUserId(conversationId, userId)).thenReturn(Optional.of(senderParticipant));
+        when(messageRepository.findById(replyToId)).thenReturn(Optional.of(replyTo));
+        when(messageRepository.save(any(Message.class))).thenReturn(savedMessage);
+        when(messageMapper.toMessageResponseDTO(savedMessage)).thenReturn(responseDTO);
+
+        MessageResponseDTO response = messageService.sendMessage(userId, request);
+
+        verify(messageRepository).save(messageArgumentCaptor.capture());
+
+        Message result = messageArgumentCaptor.getValue();
+
+        assertSame(responseDTO, response);
+        assertSame(replyTo, result.getReplyTo());
+
+        verify(messageRepository).findById(replyToId);
+        verify(conversationParticipantRepository).restoreForUser(conversationId, otherUser.getId());
+        verify(messagingTemplate).convertAndSend(eq("/topic/conversation." + conversationId), any(MessageEventDTO.class));
+        verify(messagingTemplate).convertAndSend(eq("/queue/user." + otherUser.getId()), any(MessageEventDTO.class));
+        verify(messageEmbeddingWriter).embedMessage(savedMessage.getId());
+        verifyNoInteractions(blockedUserService, friendRequestRepository);
+    }
+}
