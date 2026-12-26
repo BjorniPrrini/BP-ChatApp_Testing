@@ -1134,4 +1134,60 @@ public class MessageServiceImplTest {
         verify(messagingTemplate).convertAndSend(eq("/topic/conversation." + conversationId), any(MessageEventDTO.class));
         verify(messagingTemplate).convertAndSend(eq("/queue/user." + otherUser.getId()), any(MessageEventDTO.class));
     }
+
+    //Method: markAllUndeliveredAsDelivered
+
+    @Test
+    void markAllUndeliveredAsDelivered_does_nothing_when_no_undelivered_messages(){
+        Long userId = user.getId();
+
+        when(messageRepository.findUndeliveredMessages(userId)).thenReturn(List.of());
+
+        messageService.markAllUndeliveredAsDelivered(userId);
+
+        verify(messageRepository).findUndeliveredMessages(userId);
+        verify(messageRepository, never()).findByIdForUpdate(anyLong());
+        verifyNoInteractions(userRepository, messageDeliveryRepository, conversationParticipantRepository, messagingTemplate);
+    }
+
+    @Test
+    void markAllUndeliveredAsDelivered_marks_every_undelivered_message(){
+        message.setSender(otherUser);
+        message.setStatus("sent");
+
+        Message secondMessage = new Message();
+        secondMessage.setId(51L);
+        secondMessage.setConversation(conversation);
+        secondMessage.setSender(otherUser);
+        secondMessage.setStatus("sent");
+
+        UndeliveredMessageProjection projection1 = mock(UndeliveredMessageProjection.class);
+        UndeliveredMessageProjection projection2 = mock(UndeliveredMessageProjection.class);
+
+        Long userId = user.getId();
+        Long messageId = message.getId();
+        Long secondMessageId = secondMessage.getId();
+        Long conversationId = conversation.getId();
+
+        when(projection1.getMessageId()).thenReturn(messageId);
+        when(projection2.getMessageId()).thenReturn(secondMessageId);
+        when(messageRepository.findUndeliveredMessages(userId)).thenReturn(List.of(projection1, projection2));
+        when(userRepository.findById(userId)).thenReturn(Optional.of(user));
+        when(messageRepository.findByIdForUpdate(messageId)).thenReturn(Optional.of(message));
+        when(messageRepository.findByIdForUpdate(secondMessageId)).thenReturn(Optional.of(secondMessage));
+        when(conversationParticipantRepository.countActiveOtherParticipants(conversationId, otherUser.getId())).thenReturn(1L);
+        when(messageDeliveryRepository.countByMessage(message)).thenReturn(1L);
+        when(messageDeliveryRepository.countByMessage(secondMessage)).thenReturn(1L);
+
+        messageService.markAllUndeliveredAsDelivered(userId);
+
+        assertEquals("delivered", message.getStatus());
+        assertEquals("delivered", secondMessage.getStatus());
+
+        verify(messageRepository).findUndeliveredMessages(userId);
+        verify(userRepository, times(2)).findById(userId);
+        verify(messageDeliveryRepository, times(2)).save(any(MessageDelivery.class));
+        verify(messageRepository).save(message);
+        verify(messageRepository).save(secondMessage);
+    }
 }
