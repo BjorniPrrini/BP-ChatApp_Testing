@@ -81,7 +81,7 @@ public class ConversationServiceImplTest {
     //Method: createConversation
 
     @Test
-    void createConversation_throws_when_user_not_found() {
+    void createConversation_throws_when_user_not_found(){
         Long userId = user.getId();
 
         when(userRepository.findById(userId)).thenReturn(Optional.empty());
@@ -94,7 +94,7 @@ public class ConversationServiceImplTest {
     }
 
     @Test
-    void createConversation_throws_when_receiver_not_found() {
+    void createConversation_throws_when_receiver_not_found(){
         Long userId = user.getId();
 
         when(userRepository.findById(userId)).thenReturn(Optional.of(user));
@@ -108,7 +108,7 @@ public class ConversationServiceImplTest {
     }
 
     @Test
-    void createConversation_throws_when_user_is_blocked() {
+    void createConversation_throws_when_user_is_blocked(){
         Long userId = user.getId();
 
         when(userRepository.findById(userId)).thenReturn(Optional.of(user));
@@ -123,7 +123,7 @@ public class ConversationServiceImplTest {
     }
 
     @Test
-    void createConversation_throws_when_users_are_not_friends() {
+    void createConversation_throws_when_users_are_not_friends(){
         Long userId = user.getId();
 
         when(userRepository.findById(userId)).thenReturn(Optional.of(user));
@@ -138,7 +138,7 @@ public class ConversationServiceImplTest {
     }
 
     @Test
-    void createConversation_returns_existing_conversation_successfully() {
+    void createConversation_returns_existing_conversation_successfully(){
         Message lastMessage = mock(Message.class);
         ConversationResponseDTO response = mock(ConversationResponseDTO.class);
 
@@ -159,7 +159,7 @@ public class ConversationServiceImplTest {
     }
 
     @Test
-    void createConversation_creates_new_conversation_successfully() {
+    void createConversation_creates_new_conversation_successfully(){
         ConversationResponseDTO response = mock(ConversationResponseDTO.class);
 
         when(userRepository.findById(user.getId())).thenReturn(Optional.of(user));
@@ -194,5 +194,54 @@ public class ConversationServiceImplTest {
 
         verify(conversationParticipantRepository, never()).restoreForUser(any(), any());
         verifyNoInteractions(messageRepository);
+    }
+
+    //Method: getUserConversations
+
+    @Test
+    void getUserConversations_returns_empty_list_when_user_has_no_conversations(){
+        when(conversationRepository.findConversationsByUserId(user.getId())).thenReturn(List.of());
+
+        List<ConversationResponseDTO> result = conversationService.getUserConversations(user.getId());
+
+        assertTrue(result.isEmpty());
+
+        verifyNoInteractions(conversationParticipantRepository, messageRepository, conversationMapper);
+    }
+
+    @Test
+    void getUserConversations_throws_when_other_participant_not_found(){
+        Long userId = user.getId();
+
+        when(conversationRepository.findConversationsByUserId(userId)).thenReturn(List.of(conversation));
+        when(conversationParticipantRepository.findOtherParticipants(conversation.getId(), userId)).thenReturn(List.of());
+
+        ResourceNotFoundException exception = assertThrows(ResourceNotFoundException.class, () -> conversationService.getUserConversations(userId));
+
+        assertEquals("Participant not found", exception.getMessage());
+
+        verifyNoInteractions(messageRepository, conversationMapper);
+    }
+
+    @Test
+    void getUserConversations_returns_all_conversations_successfully(){
+        Conversation secondConversation = new Conversation();
+        secondConversation.setId(11L);
+
+        Message lastMessage = mock(Message.class);
+        ConversationResponseDTO firstResponse = mock(ConversationResponseDTO.class);
+        ConversationResponseDTO secondResponse = mock(ConversationResponseDTO.class);
+
+        when(conversationRepository.findConversationsByUserId(user.getId())).thenReturn(List.of(conversation, secondConversation));
+        when(conversationParticipantRepository.findOtherParticipants(conversation.getId(), user.getId())).thenReturn(List.of(receiver));
+        when(conversationParticipantRepository.findOtherParticipants(secondConversation.getId(), user.getId())).thenReturn(List.of(receiver));
+        when(messageRepository.findTopByConversationIdOrderBySentAtDesc(conversation.getId())).thenReturn(Optional.of(lastMessage));
+        when(messageRepository.findTopByConversationIdOrderBySentAtDesc(secondConversation.getId())).thenReturn(Optional.empty());
+        when(conversationMapper.toConversationResponseDTO(conversation, List.of(receiver), Optional.of(lastMessage))).thenReturn(firstResponse);
+        when(conversationMapper.toConversationResponseDTO(secondConversation, List.of(receiver), Optional.empty())).thenReturn(secondResponse);
+
+        List<ConversationResponseDTO> result = conversationService.getUserConversations(user.getId());
+
+        assertEquals(List.of(firstResponse, secondResponse), result);
     }
 }
