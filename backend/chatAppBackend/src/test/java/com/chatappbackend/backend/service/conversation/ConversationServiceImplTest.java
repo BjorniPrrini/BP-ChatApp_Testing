@@ -7,6 +7,7 @@ import com.chatappbackend.backend.entity.ConversationParticipant;
 import com.chatappbackend.backend.entity.Message;
 import com.chatappbackend.backend.entity.User;
 import com.chatappbackend.backend.exception.BadRequestException;
+import com.chatappbackend.backend.exception.ForbiddenException;
 import com.chatappbackend.backend.exception.ResourceNotFoundException;
 import com.chatappbackend.backend.mapper.ConversationMapper;
 import com.chatappbackend.backend.repository.*;
@@ -21,6 +22,7 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
 
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
 
@@ -243,5 +245,92 @@ public class ConversationServiceImplTest {
         List<ConversationResponseDTO> result = conversationService.getUserConversations(user.getId());
 
         assertEquals(List.of(firstResponse, secondResponse), result);
+    }
+
+    //Method: getConversationById
+
+    @Test
+    void getConversationById_throws_when_conversation_not_found(){
+        Long userId = user.getId();
+        Long conversationId = conversation.getId();
+
+        when(conversationRepository.findById(conversationId)).thenReturn(Optional.empty());
+
+        ResourceNotFoundException exception = assertThrows(ResourceNotFoundException.class, () -> conversationService.getConversationById(userId, conversationId));
+
+        assertEquals("Conversation not found", exception.getMessage());
+
+        verifyNoInteractions(conversationParticipantRepository, messageRepository, conversationMapper);
+    }
+
+    @Test
+    void getConversationById_throws_when_caller_not_participant(){
+        Long userId = user.getId();
+        Long conversationId = conversation.getId();
+
+        when(conversationRepository.findById(conversationId)).thenReturn(Optional.of(conversation));
+        when(conversationParticipantRepository.findByConversationIdAndUserId(conversationId, userId)).thenReturn(Optional.empty());
+
+        ResourceNotFoundException exception = assertThrows(ResourceNotFoundException.class, () -> conversationService.getConversationById(userId, conversationId));
+
+        assertEquals("Participant not found", exception.getMessage());
+
+        verifyNoInteractions(messageRepository, conversationMapper);
+    }
+
+    @Test
+    void getConversationById_throws_when_caller_has_left(){
+        Long userId = user.getId();
+        Long conversationId = conversation.getId();
+
+        ConversationParticipant caller = new ConversationParticipant();
+        caller.setLeftAt(LocalDateTime.now());
+
+        when(conversationRepository.findById(conversationId)).thenReturn(Optional.of(conversation));
+        when(conversationParticipantRepository.findByConversationIdAndUserId(conversationId, userId)).thenReturn(Optional.of(caller));
+
+        ForbiddenException exception = assertThrows(ForbiddenException.class, () -> conversationService.getConversationById(userId, conversationId));
+
+        assertEquals("You are not part of this conversation anymore", exception.getMessage());
+
+        verifyNoInteractions(messageRepository, conversationMapper);
+    }
+
+    @Test
+    void getConversationById_throws_when_other_participant_not_found(){
+        Long userId = user.getId();
+        Long conversationId = conversation.getId();
+
+        ConversationParticipant caller = new ConversationParticipant();
+
+        when(conversationRepository.findById(conversationId)).thenReturn(Optional.of(conversation));
+        when(conversationParticipantRepository.findOtherParticipants(conversationId, userId)).thenReturn(List.of());
+        when(conversationParticipantRepository.findByConversationIdAndUserId(conversationId, userId)).thenReturn(Optional.of(caller));
+
+        ResourceNotFoundException exception = assertThrows(ResourceNotFoundException.class, () -> conversationService.getConversationById(userId, conversationId));
+
+        assertEquals("Participant not found", exception.getMessage());
+
+        verifyNoInteractions(messageRepository, conversationMapper);
+    }
+
+    @Test
+    void getConversationById_returns_conversation_successfully(){
+        Long userId = user.getId();
+        Long conversationId = conversation.getId();
+
+        ConversationParticipant caller = new ConversationParticipant();
+        Message lastMessage = mock(Message.class);
+        ConversationResponseDTO response = mock(ConversationResponseDTO.class);
+
+        when(conversationRepository.findById(conversationId)).thenReturn(Optional.of(conversation));
+        when(conversationParticipantRepository.findOtherParticipants(conversationId, userId)).thenReturn(List.of(receiver));
+        when(conversationParticipantRepository.findByConversationIdAndUserId(conversationId, userId)).thenReturn(Optional.of(caller));
+        when(messageRepository.findTopByConversationIdOrderBySentAtDesc(conversationId)).thenReturn(Optional.of(lastMessage));
+        when(conversationMapper.toConversationResponseDTO(conversation, List.of(receiver), Optional.of(lastMessage))).thenReturn(response);
+
+        ConversationResponseDTO result = conversationService.getConversationById(userId, conversationId);
+
+        assertSame(response, result);
     }
 }
