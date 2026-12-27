@@ -184,7 +184,7 @@ public class ConversationServiceImplTest {
 
         List<ConversationParticipant> participants = participantCaptor.getAllValues();
 
-        assertSame(user, participants.get(0).getUser());
+        assertSame(user, participants.getFirst().getUser());
         assertSame(conversation, participants.get(0).getConversation());
         assertNotNull(participants.get(0).getJoinedAt());
 
