@@ -58,6 +58,8 @@ public class ConversationServiceImplTest {
     private ArgumentCaptor<Conversation> conversationCaptor;
     @Captor
     private ArgumentCaptor<ConversationParticipant> participantCaptor;
+    @Captor
+    private ArgumentCaptor<LocalDateTime> timeCaptor;
 
     @BeforeEach
     void setUp() {
@@ -332,5 +334,54 @@ public class ConversationServiceImplTest {
         ConversationResponseDTO result = conversationService.getConversationById(userId, conversationId);
 
         assertSame(response, result);
+    }
+
+    //Method: deleteConversation
+
+    @Test
+    void deleteConversation_keeps_conversation_when_one_participant_remains(){
+        Long userId = user.getId();
+        Long conversationId = conversation.getId();
+
+        when(conversationParticipantRepository.countByConversationIdAndDeletedAtIsNotNull(conversationId)).thenReturn(1L);
+        when(conversationParticipantRepository.countByConversationId(conversationId)).thenReturn(2L);
+
+        conversationService.deleteConversation(userId, conversationId);
+
+        verify(conversationParticipantRepository).markUserDeleteCutoff(eq(conversationId), eq(userId), timeCaptor.capture());
+        verify(conversationParticipantRepository).softDeleteForUser(eq(conversationId), eq(userId), timeCaptor.capture());
+
+        List<LocalDateTime> times = timeCaptor.getAllValues();
+
+        assertNotNull(times.get(0));
+        assertEquals(times.get(0), times.get(1));
+
+        verify(conversationRepository, never()).deleteById(any());
+    }
+
+    @Test
+    void deleteConversation_deletes_conversation_when_all_participants_deleted(){
+        Long userId = user.getId();
+        Long conversationId = conversation.getId();
+
+        when(conversationParticipantRepository.countByConversationIdAndDeletedAtIsNotNull(conversationId)).thenReturn(2L);
+        when(conversationParticipantRepository.countByConversationId(conversationId)).thenReturn(2L);
+
+        conversationService.deleteConversation(userId, conversationId);
+
+        verify(conversationRepository).deleteById(conversationId);
+    }
+
+    @Test
+    void deleteConversation_deletes_conversation_when_deleted_count_exceeds_total(){
+        Long userId = user.getId();
+        Long conversationId = conversation.getId();
+
+        when(conversationParticipantRepository.countByConversationIdAndDeletedAtIsNotNull(conversationId)).thenReturn(3L);
+        when(conversationParticipantRepository.countByConversationId(conversationId)).thenReturn(2L);
+
+        conversationService.deleteConversation(userId, conversationId);
+
+        verify(conversationRepository).deleteById(conversationId);
     }
 }
