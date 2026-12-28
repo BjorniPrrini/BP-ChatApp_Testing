@@ -2,6 +2,7 @@ package com.chatappbackend.backend.service.conversation;
 
 import com.chatappbackend.backend.dto.conversation.ConversationRequestDTO;
 import com.chatappbackend.backend.dto.conversation.ConversationResponseDTO;
+import com.chatappbackend.backend.dto.conversation.GroupConversationRequestDTO;
 import com.chatappbackend.backend.entity.Conversation;
 import com.chatappbackend.backend.entity.ConversationParticipant;
 import com.chatappbackend.backend.entity.Message;
@@ -60,6 +61,8 @@ public class ConversationServiceImplTest {
     private ArgumentCaptor<ConversationParticipant> participantCaptor;
     @Captor
     private ArgumentCaptor<LocalDateTime> timeCaptor;
+    @Captor
+    private ArgumentCaptor<List<ConversationParticipant>> participantsCaptor;
 
     @BeforeEach
     void setUp() {
@@ -247,6 +250,9 @@ public class ConversationServiceImplTest {
         List<ConversationResponseDTO> result = conversationService.getUserConversations(user.getId());
 
         assertEquals(List.of(firstResponse, secondResponse), result);
+
+        verify(conversationMapper).toConversationResponseDTO(conversation, List.of(receiver), Optional.of(lastMessage));
+        verify(conversationMapper).toConversationResponseDTO(secondConversation, List.of(receiver), Optional.empty());
     }
 
     //Method: getConversationById
@@ -334,6 +340,9 @@ public class ConversationServiceImplTest {
         ConversationResponseDTO result = conversationService.getConversationById(userId, conversationId);
 
         assertSame(response, result);
+
+        verify(messageRepository).findTopByConversationIdOrderBySentAtDesc(conversationId);
+        verify(conversationMapper).toConversationResponseDTO(conversation, List.of(receiver), Optional.of(lastMessage));
     }
 
     //Method: deleteConversation
@@ -383,5 +392,209 @@ public class ConversationServiceImplTest {
         conversationService.deleteConversation(userId, conversationId);
 
         verify(conversationRepository).deleteById(conversationId);
+    }
+
+    //Method: createGroupConversation
+
+    @Test
+    void createGroupConversation_throws_when_group_name_exists(){
+        Long userId = user.getId();
+        GroupConversationRequestDTO groupRequest = groupRequest(List.of(2L, 3L));
+
+        when(conversationRepository.existsGroupByNameForUser(userId, "GroupName")).thenReturn(true);
+
+        BadRequestException exception = assertThrows(BadRequestException.class, () -> conversationService.createGroupConversation(userId, groupRequest));
+
+        assertEquals("You already have a group with this name", exception.getMessage());
+
+        verify(conversationRepository, never()).save(any());
+        verifyNoInteractions(blockedUserService, friendRequestRepository, userRepository, conversationParticipantRepository, messageRepository, conversationMapper);
+    }
+
+    @Test
+    void createGroupConversation_throws_when_participants_null(){
+        Long userId = user.getId();
+        GroupConversationRequestDTO groupRequest = groupRequest(null);
+
+        BadRequestException exception = assertThrows(BadRequestException.class, () -> conversationService.createGroupConversation(userId, groupRequest));
+
+        assertEquals("A group conversation must have at least 3 members", exception.getMessage());
+
+        verify(conversationRepository, never()).save(any());
+        verifyNoInteractions(blockedUserService, friendRequestRepository, userRepository, conversationParticipantRepository, messageRepository, conversationMapper);
+    }
+
+    @Test
+    void createGroupConversation_throws_when_only_one_participant(){
+        Long userId = user.getId();
+        GroupConversationRequestDTO groupRequest = groupRequest(List.of(2L));
+
+        BadRequestException exception = assertThrows(BadRequestException.class, () -> conversationService.createGroupConversation(userId, groupRequest));
+
+        assertEquals("A group conversation must have at least 3 members", exception.getMessage());
+
+        verify(conversationRepository, never()).save(any());
+        verifyNoInteractions(blockedUserService, friendRequestRepository, userRepository, conversationParticipantRepository, messageRepository, conversationMapper);
+    }
+
+    @Test
+    void createGroupConversation_throws_when_creator_in_participants(){
+        Long userId = user.getId();
+        GroupConversationRequestDTO groupRequest = groupRequest(List.of(userId, 2L));
+
+        BadRequestException exception = assertThrows(BadRequestException.class, () -> conversationService.createGroupConversation(userId, groupRequest));
+
+        assertEquals("You are already included as the group creator", exception.getMessage());
+
+        verify(conversationRepository, never()).save(any());
+        verifyNoInteractions(blockedUserService, friendRequestRepository, userRepository, conversationParticipantRepository, messageRepository, conversationMapper);
+    }
+
+    @Test
+    void createGroupConversation_throws_when_duplicate_participants(){
+        Long userId = user.getId();
+        GroupConversationRequestDTO groupRequest = groupRequest(List.of(2L, 2L));
+
+        BadRequestException exception = assertThrows(BadRequestException.class, () -> conversationService.createGroupConversation(userId, groupRequest));
+
+        assertEquals("Duplicate participants are not allowed", exception.getMessage());
+
+        verify(conversationRepository, never()).save(any());
+        verifyNoInteractions(blockedUserService, friendRequestRepository, userRepository, conversationParticipantRepository, messageRepository, conversationMapper);
+    }
+
+    @Test
+    void createGroupConversation_throws_when_members_blocked(){
+        Long userId = user.getId();
+        GroupConversationRequestDTO groupRequest = groupRequest(List.of(2L, 3L));
+
+        when(blockedUserService.isBlocked(2L, 3L)).thenReturn(true);
+
+        BadRequestException exception = assertThrows(BadRequestException.class, () -> conversationService.createGroupConversation(userId, groupRequest));
+
+        assertEquals("There is a blocking conflict between selected group members", exception.getMessage());
+
+        verify(conversationRepository, never()).save(any());
+        verifyNoInteractions(friendRequestRepository, userRepository, conversationParticipantRepository, messageRepository, conversationMapper);
+    }
+
+    @Test
+    void createGroupConversation_throws_when_not_friends_with_participant(){
+        Long userId = user.getId();
+        GroupConversationRequestDTO groupRequest = groupRequest(List.of(2L, 3L));
+
+        when(friendRequestRepository.areFriends(userId, 2L)).thenReturn(true);
+        when(friendRequestRepository.areFriends(userId, 3L)).thenReturn(false);
+
+        BadRequestException exception = assertThrows(BadRequestException.class, () -> conversationService.createGroupConversation(userId, groupRequest));
+
+        assertEquals("You are not friends with this user", exception.getMessage());
+
+        verify(conversationRepository, never()).save(any());
+        verifyNoInteractions(userRepository, conversationParticipantRepository, messageRepository, conversationMapper);
+    }
+
+    @Test
+    void createGroupConversation_throws_when_creator_not_found(){
+        Long userId = user.getId();
+        GroupConversationRequestDTO groupRequest = groupRequest(List.of(2L, 3L));
+
+        when(friendRequestRepository.areFriends(userId, 2L)).thenReturn(true);
+        when(friendRequestRepository.areFriends(userId, 3L)).thenReturn(true);
+        when(conversationRepository.save(any(Conversation.class))).thenReturn(conversation);
+        when(userRepository.findById(userId)).thenReturn(Optional.empty());
+
+        ResourceNotFoundException exception = assertThrows(ResourceNotFoundException.class, () -> conversationService.createGroupConversation(userId, groupRequest));
+
+        assertEquals("User not found", exception.getMessage());
+
+        verify(userRepository, never()).findById(2L);
+        verify(userRepository, never()).findById(3L);
+        verifyNoInteractions(conversationParticipantRepository, messageRepository, conversationMapper);
+    }
+
+    @Test
+    void createGroupConversation_throws_when_participant_not_found(){
+        Long userId = user.getId();
+        GroupConversationRequestDTO groupRequest = groupRequest(List.of(2L, 3L));
+
+        when(friendRequestRepository.areFriends(userId, 2L)).thenReturn(true);
+        when(friendRequestRepository.areFriends(userId, 3L)).thenReturn(true);
+        when(conversationRepository.save(any(Conversation.class))).thenReturn(conversation);
+        when(userRepository.findById(userId)).thenReturn(Optional.of(user));
+        when(userRepository.findById(2L)).thenReturn(Optional.empty());
+
+        ResourceNotFoundException exception = assertThrows(ResourceNotFoundException.class, () -> conversationService.createGroupConversation(userId, groupRequest));
+
+        assertEquals("User not found", exception.getMessage());
+
+        verify(userRepository, never()).findById(3L);
+        verifyNoInteractions(conversationParticipantRepository, messageRepository, conversationMapper);
+    }
+
+    @Test
+    void createGroupConversation_creates_group_successfully(){
+        Long userId = user.getId();
+        Long conversationId = conversation.getId();
+        GroupConversationRequestDTO groupRequest = groupRequest(List.of(2L, 3L));
+
+        User third = new User();
+        third.setId(3L);
+
+        ConversationResponseDTO response = mock(ConversationResponseDTO.class);
+
+        when(friendRequestRepository.areFriends(userId, 2L)).thenReturn(true);
+        when(friendRequestRepository.areFriends(userId, 3L)).thenReturn(true);
+        when(conversationRepository.save(any(Conversation.class))).thenReturn(conversation);
+        when(userRepository.findById(userId)).thenReturn(Optional.of(user));
+        when(userRepository.findById(2L)).thenReturn(Optional.of(receiver));
+        when(userRepository.findById(3L)).thenReturn(Optional.of(third));
+        when(conversationMapper.toConversationResponseDTO(conversation, List.of(receiver, third), Optional.empty())).thenReturn(response);
+
+        ConversationResponseDTO result = conversationService.createGroupConversation(userId, groupRequest);
+
+        assertSame(response, result);
+
+        verify(conversationRepository).existsGroupByNameForUser(userId, "GroupName");
+        verify(blockedUserService).isBlocked(2L, 3L);
+        verify(blockedUserService).isBlocked(2L, userId);
+        verify(blockedUserService).isBlocked(3L, userId);
+        verify(friendRequestRepository).areFriends(userId, 2L);
+        verify(friendRequestRepository).areFriends(userId, 3L);
+        verify(userRepository).findById(userId);
+        verify(userRepository).findById(2L);
+        verify(userRepository).findById(3L);
+        verify(messageRepository).findTopByConversationIdOrderBySentAtDesc(conversationId);
+        verify(conversationMapper).toConversationResponseDTO(conversation, List.of(receiver, third), Optional.empty());
+
+        verify(conversationRepository).save(conversationCaptor.capture());
+
+        Conversation createdConversation = conversationCaptor.getValue();
+
+        assertTrue(createdConversation.getIsGroup());
+        assertEquals("GroupName", createdConversation.getName());
+        assertEquals("uploads/groupAvatars/picture.png", createdConversation.getGroupPicture());
+        assertNotNull(createdConversation.getCreatedAt());
+
+        verify(conversationParticipantRepository).saveAll(participantsCaptor.capture());
+
+        List<ConversationParticipant> participants = participantsCaptor.getValue();
+
+        assertEquals(3, participants.size());
+        assertSame(user, participants.get(0).getUser());
+        assertTrue(participants.get(0).isAdmin());
+        assertSame(receiver, participants.get(1).getUser());
+        assertFalse(participants.get(1).isAdmin());
+        assertSame(third, participants.get(2).getUser());
+        assertFalse(participants.get(2).isAdmin());
+    }
+
+    private GroupConversationRequestDTO groupRequest(List<Long> participants){
+        GroupConversationRequestDTO groupRequest = new GroupConversationRequestDTO();
+        groupRequest.setGroupName("GroupName");
+        groupRequest.setGroupPicture("picture.png");
+        groupRequest.setParticipants(participants);
+
+        return groupRequest;
     }
 }
