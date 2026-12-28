@@ -1121,4 +1121,144 @@ public class ConversationServiceImplTest {
         verify(conversationParticipantRepository).findByConversationIdAndUserId(conversationId, promoteUserId);
         verify(conversationParticipantRepository).save(target);
     }
+
+    //Method: demoteAdminToUser
+
+    @Test
+    void demoteAdminToUser_throws_when_caller_not_participant(){
+        Long userId = user.getId();
+        Long demoteUserId = receiver.getId();
+        Long conversationId = conversation.getId();
+
+        when(conversationParticipantRepository.findByConversationIdAndUserId(conversationId, userId)).thenReturn(Optional.empty());
+
+        ResourceNotFoundException exception = assertThrows(ResourceNotFoundException.class, () -> conversationService.demoteAdminToUser(userId, demoteUserId, conversationId));
+
+        assertEquals("Participant not found", exception.getMessage());
+
+        verify(conversationParticipantRepository, never()).findByConversationIdAndUserId(conversationId, demoteUserId);
+        verify(conversationParticipantRepository, never()).findActiveParticipants(any());
+        verify(conversationParticipantRepository, never()).save(any());
+    }
+
+    @Test
+    void demoteAdminToUser_throws_when_target_not_participant(){
+        Long userId = user.getId();
+        Long demoteUserId = receiver.getId();
+        Long conversationId = conversation.getId();
+
+        ConversationParticipant caller = new ConversationParticipant();
+        caller.setAdmin(true);
+
+        when(conversationParticipantRepository.findByConversationIdAndUserId(conversationId, userId)).thenReturn(Optional.of(caller));
+        when(conversationParticipantRepository.findByConversationIdAndUserId(conversationId, demoteUserId)).thenReturn(Optional.empty());
+
+        ResourceNotFoundException exception = assertThrows(ResourceNotFoundException.class, () -> conversationService.demoteAdminToUser(userId, demoteUserId, conversationId));
+
+        assertEquals("Participant not found", exception.getMessage());
+
+        verify(conversationParticipantRepository, never()).findActiveParticipants(any());
+        verify(conversationParticipantRepository, never()).save(any());
+    }
+
+    @Test
+    void demoteAdminToUser_throws_when_caller_not_admin(){
+        Long userId = user.getId();
+        Long demoteUserId = receiver.getId();
+        Long conversationId = conversation.getId();
+
+        ConversationParticipant caller = new ConversationParticipant();
+        caller.setAdmin(false);
+
+        ConversationParticipant target = new ConversationParticipant();
+        target.setUser(receiver);
+        target.setAdmin(true);
+
+        when(conversationParticipantRepository.findByConversationIdAndUserId(conversationId, userId)).thenReturn(Optional.of(caller));
+        when(conversationParticipantRepository.findByConversationIdAndUserId(conversationId, demoteUserId)).thenReturn(Optional.of(target));
+
+        ForbiddenException exception = assertThrows(ForbiddenException.class, () -> conversationService.demoteAdminToUser(userId, demoteUserId, conversationId));
+
+        assertEquals("You are not an admin", exception.getMessage());
+
+        verify(conversationParticipantRepository, never()).findActiveParticipants(any());
+        verify(conversationParticipantRepository, never()).save(any());
+    }
+
+    @Test
+    void demoteAdminToUser_throws_when_target_not_admin(){
+        Long userId = user.getId();
+        Long demoteUserId = receiver.getId();
+        Long conversationId = conversation.getId();
+
+        ConversationParticipant caller = new ConversationParticipant();
+        caller.setAdmin(true);
+
+        ConversationParticipant target = new ConversationParticipant();
+        target.setUser(receiver);
+        target.setAdmin(false);
+
+        when(conversationParticipantRepository.findByConversationIdAndUserId(conversationId, userId)).thenReturn(Optional.of(caller));
+        when(conversationParticipantRepository.findByConversationIdAndUserId(conversationId, demoteUserId)).thenReturn(Optional.of(target));
+
+        BadRequestException exception = assertThrows(BadRequestException.class, () -> conversationService.demoteAdminToUser(userId, demoteUserId, conversationId));
+
+        assertEquals("Participant is not an admin", exception.getMessage());
+
+        verify(conversationParticipantRepository, never()).findActiveParticipants(any());
+        verify(conversationParticipantRepository, never()).save(any());
+    }
+
+    @Test
+    void demoteAdminToUser_throws_when_only_one_admin_left(){
+        Long userId = user.getId();
+        Long demoteUserId = receiver.getId();
+        Long conversationId = conversation.getId();
+
+        ConversationParticipant caller = new ConversationParticipant();
+        caller.setAdmin(true);
+
+        ConversationParticipant target = new ConversationParticipant();
+        target.setUser(receiver);
+        target.setAdmin(true);
+
+        when(conversationParticipantRepository.findByConversationIdAndUserId(conversationId, userId)).thenReturn(Optional.of(caller));
+        when(conversationParticipantRepository.findByConversationIdAndUserId(conversationId, demoteUserId)).thenReturn(Optional.of(target));
+        when(conversationParticipantRepository.findActiveParticipants(conversationId)).thenReturn(List.of(target));
+
+        BadRequestException exception = assertThrows(BadRequestException.class, () -> conversationService.demoteAdminToUser(userId, demoteUserId, conversationId));
+
+        assertEquals("There is only 1 admin left", exception.getMessage());
+
+        verify(conversationParticipantRepository, never()).save(any());
+    }
+
+    @Test
+    void demoteAdminToUser_demotes_admin_successfully(){
+        Long userId = user.getId();
+        Long demoteUserId = receiver.getId();
+        Long conversationId = conversation.getId();
+
+        ConversationParticipant caller = new ConversationParticipant();
+        caller.setUser(user);
+        caller.setAdmin(true);
+
+        ConversationParticipant target = new ConversationParticipant();
+        target.setUser(receiver);
+        target.setAdmin(true);
+
+        when(conversationParticipantRepository.findByConversationIdAndUserId(conversationId, userId)).thenReturn(Optional.of(caller));
+        when(conversationParticipantRepository.findByConversationIdAndUserId(conversationId, demoteUserId)).thenReturn(Optional.of(target));
+        when(conversationParticipantRepository.findActiveParticipants(conversationId)).thenReturn(List.of(caller, target));
+
+        conversationService.demoteAdminToUser(userId, demoteUserId, conversationId);
+
+        assertFalse(target.isAdmin());
+        assertTrue(caller.isAdmin());
+
+        verify(conversationParticipantRepository).findByConversationIdAndUserId(conversationId, userId);
+        verify(conversationParticipantRepository).findByConversationIdAndUserId(conversationId, demoteUserId);
+        verify(conversationParticipantRepository).findActiveParticipants(conversationId);
+        verify(conversationParticipantRepository).save(target);
+    }
 }
