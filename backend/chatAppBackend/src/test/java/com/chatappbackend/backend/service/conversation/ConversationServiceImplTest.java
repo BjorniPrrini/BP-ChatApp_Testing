@@ -1,9 +1,6 @@
 package com.chatappbackend.backend.service.conversation;
 
-import com.chatappbackend.backend.dto.conversation.ConversationMembershipEventDTO;
-import com.chatappbackend.backend.dto.conversation.ConversationRequestDTO;
-import com.chatappbackend.backend.dto.conversation.ConversationResponseDTO;
-import com.chatappbackend.backend.dto.conversation.GroupConversationRequestDTO;
+import com.chatappbackend.backend.dto.conversation.*;
 import com.chatappbackend.backend.entity.Conversation;
 import com.chatappbackend.backend.entity.ConversationParticipant;
 import com.chatappbackend.backend.entity.Message;
@@ -819,5 +816,202 @@ public class ConversationServiceImplTest {
         verify(conversationParticipantRepository).save(participant);
         verify(conversationParticipantRepository).save(chosenAdmin);
         verify(conversationParticipantRepository, times(2)).save(any());
+    }
+
+    //Method: addParticipant
+
+    @Test
+    void addParticipant_throws_when_caller_not_participant(){
+        Long userId = user.getId();
+        Long addedUserId = receiver.getId();
+        Long conversationId = conversation.getId();
+
+        when(conversationParticipantRepository.findByConversationIdAndUserId(conversationId, userId)).thenReturn(Optional.empty());
+
+        ResourceNotFoundException exception = assertThrows(ResourceNotFoundException.class, () -> conversationService.addParticipant(userId, addedUserId, conversationId));
+
+        assertEquals("Participant not found", exception.getMessage());
+
+        verify(conversationParticipantRepository, never()).save(any());
+        verifyNoInteractions(conversationRepository, userRepository, conversationMapper);
+    }
+
+    @Test
+    void addParticipant_throws_when_conversation_not_found(){
+        Long userId = user.getId();
+        Long addedUserId = receiver.getId();
+        Long conversationId = conversation.getId();
+
+        ConversationParticipant caller = new ConversationParticipant();
+
+        when(conversationParticipantRepository.findByConversationIdAndUserId(conversationId, userId)).thenReturn(Optional.of(caller));
+        when(conversationRepository.findById(conversationId)).thenReturn(Optional.empty());
+
+        ResourceNotFoundException exception = assertThrows(ResourceNotFoundException.class, () -> conversationService.addParticipant(userId, addedUserId, conversationId));
+
+        assertEquals("Conversation not found", exception.getMessage());
+
+        verify(conversationParticipantRepository, never()).save(any());
+        verifyNoInteractions(userRepository, conversationMapper);
+    }
+
+    @Test
+    void addParticipant_throws_when_added_user_not_found(){
+        Long userId = user.getId();
+        Long addedUserId = receiver.getId();
+        Long conversationId = conversation.getId();
+
+        ConversationParticipant caller = new ConversationParticipant();
+
+        when(conversationParticipantRepository.findByConversationIdAndUserId(conversationId, userId)).thenReturn(Optional.of(caller));
+        when(conversationRepository.findById(conversationId)).thenReturn(Optional.of(conversation));
+        when(userRepository.findById(addedUserId)).thenReturn(Optional.empty());
+
+        ResourceNotFoundException exception = assertThrows(ResourceNotFoundException.class, () -> conversationService.addParticipant(userId, addedUserId, conversationId));
+
+        assertEquals("User not found", exception.getMessage());
+
+        verify(conversationParticipantRepository, never()).findByConversationIdAndUserId(conversationId, addedUserId);
+        verify(conversationParticipantRepository, never()).save(any());
+        verifyNoInteractions(conversationMapper);
+    }
+
+    @Test
+    void addParticipant_throws_when_non_admin_and_invites_not_allowed(){
+        Long userId = user.getId();
+        Long addedUserId = receiver.getId();
+        Long conversationId = conversation.getId();
+
+        ConversationParticipant caller = new ConversationParticipant();
+        caller.setAdmin(false);
+        conversation.setAllowParticipantsInvite(false);
+
+        when(conversationParticipantRepository.findByConversationIdAndUserId(conversationId, userId)).thenReturn(Optional.of(caller));
+        when(conversationRepository.findById(conversationId)).thenReturn(Optional.of(conversation));
+        when(userRepository.findById(addedUserId)).thenReturn(Optional.of(receiver));
+
+        ForbiddenException exception = assertThrows(ForbiddenException.class, () -> conversationService.addParticipant(userId, addedUserId, conversationId));
+
+        assertEquals("You are not an admin and you don't have permission to add users", exception.getMessage());
+
+        verify(conversationParticipantRepository, never()).findByConversationIdAndUserId(conversationId, addedUserId);
+        verify(conversationParticipantRepository, never()).save(any());
+        verifyNoInteractions(conversationMapper);
+    }
+
+    @Test
+    void addParticipant_throws_when_user_already_participant(){
+        Long userId = user.getId();
+        Long addedUserId = receiver.getId();
+        Long conversationId = conversation.getId();
+
+        ConversationParticipant caller = new ConversationParticipant();
+        caller.setAdmin(true);
+
+        ConversationParticipant existingParticipant = new ConversationParticipant();
+
+        when(conversationParticipantRepository.findByConversationIdAndUserId(conversationId, userId)).thenReturn(Optional.of(caller));
+        when(conversationRepository.findById(conversationId)).thenReturn(Optional.of(conversation));
+        when(userRepository.findById(addedUserId)).thenReturn(Optional.of(receiver));
+        when(conversationParticipantRepository.findByConversationIdAndUserId(conversationId, addedUserId)).thenReturn(Optional.of(existingParticipant));
+
+        BadRequestException exception = assertThrows(BadRequestException.class, () -> conversationService.addParticipant(userId, addedUserId, conversationId));
+
+        assertEquals("User is already a participant", exception.getMessage());
+
+        verify(conversationParticipantRepository, never()).save(any());
+        verifyNoInteractions(conversationMapper);
+    }
+
+    @Test
+    void addParticipant_adds_new_participant_when_caller_is_admin(){
+        Long userId = user.getId();
+        Long addedUserId = receiver.getId();
+        Long conversationId = conversation.getId();
+
+        ConversationParticipant caller = new ConversationParticipant();
+        caller.setAdmin(true);
+        conversation.setAllowParticipantsInvite(false);
+
+        ParticipantDTO response = mock(ParticipantDTO.class);
+
+        when(conversationParticipantRepository.findByConversationIdAndUserId(conversationId, userId)).thenReturn(Optional.of(caller));
+        when(conversationRepository.findById(conversationId)).thenReturn(Optional.of(conversation));
+        when(userRepository.findById(addedUserId)).thenReturn(Optional.of(receiver));
+        when(conversationParticipantRepository.findByConversationIdAndUserId(conversationId, addedUserId)).thenReturn(Optional.empty());
+        when(conversationMapper.toParticipantDTO(receiver)).thenReturn(response);
+
+        ParticipantDTO result = conversationService.addParticipant(userId, addedUserId, conversationId);
+
+        assertSame(response, result);
+
+        verify(conversationParticipantRepository).save(participantCaptor.capture());
+        ConversationParticipant savedParticipant = participantCaptor.getValue();
+
+        assertSame(receiver, savedParticipant.getUser());
+        assertSame(conversation, savedParticipant.getConversation());
+        assertFalse(savedParticipant.isAdmin());
+        assertNotNull(savedParticipant.getJoinedAt());
+
+        verify(conversationMapper).toParticipantDTO(receiver);
+    }
+
+    @Test
+    void addParticipant_adds_new_participant_when_invites_allowed(){
+        Long userId = user.getId();
+        Long addedUserId = receiver.getId();
+        Long conversationId = conversation.getId();
+
+        ConversationParticipant caller = new ConversationParticipant();
+        caller.setAdmin(false);
+        conversation.setAllowParticipantsInvite(true);
+
+        ParticipantDTO response = mock(ParticipantDTO.class);
+
+        when(conversationParticipantRepository.findByConversationIdAndUserId(conversationId, userId)).thenReturn(Optional.of(caller));
+        when(conversationRepository.findById(conversationId)).thenReturn(Optional.of(conversation));
+        when(userRepository.findById(addedUserId)).thenReturn(Optional.of(receiver));
+        when(conversationParticipantRepository.findByConversationIdAndUserId(conversationId, addedUserId)).thenReturn(Optional.empty());
+        when(conversationMapper.toParticipantDTO(receiver)).thenReturn(response);
+
+        ParticipantDTO result = conversationService.addParticipant(userId, addedUserId, conversationId);
+
+        assertSame(response, result);
+
+        verify(conversationParticipantRepository).save(any(ConversationParticipant.class));
+        verify(conversationMapper).toParticipantDTO(receiver);
+    }
+
+    @Test
+    void addParticipant_restores_participant_who_left(){
+        Long userId = user.getId();
+        Long addedUserId = receiver.getId();
+        Long conversationId = conversation.getId();
+
+        ConversationParticipant caller = new ConversationParticipant();
+        caller.setAdmin(true);
+
+        LocalDateTime oldJoinedAt = LocalDateTime.now().minusDays(2);
+
+        ConversationParticipant existingParticipant = new ConversationParticipant();
+        existingParticipant.setJoinedAt(oldJoinedAt);
+        existingParticipant.setLeftAt(LocalDateTime.now().minusDays(1));
+
+        ParticipantDTO response = mock(ParticipantDTO.class);
+
+        when(conversationParticipantRepository.findByConversationIdAndUserId(conversationId, userId)).thenReturn(Optional.of(caller));
+        when(conversationRepository.findById(conversationId)).thenReturn(Optional.of(conversation));
+        when(userRepository.findById(addedUserId)).thenReturn(Optional.of(receiver));
+        when(conversationParticipantRepository.findByConversationIdAndUserId(conversationId, addedUserId)).thenReturn(Optional.of(existingParticipant));
+        when(conversationMapper.toParticipantDTO(receiver)).thenReturn(response);
+
+        ParticipantDTO result = conversationService.addParticipant(userId, addedUserId, conversationId);
+
+        assertSame(response, result);
+        assertNull(existingParticipant.getLeftAt());
+        assertTrue(existingParticipant.getJoinedAt().isAfter(oldJoinedAt));
+
+        verify(conversationParticipantRepository).save(existingParticipant);
+        verify(conversationMapper).toParticipantDTO(receiver);
     }
 }
