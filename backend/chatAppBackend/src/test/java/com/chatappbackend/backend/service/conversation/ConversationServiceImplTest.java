@@ -1536,4 +1536,47 @@ public class ConversationServiceImplTest {
 
         verify(conversationParticipantRepository).findByConversationIdAndUserId(conversationId, userId);
     }
+
+    //Method: getFriendsNotInGroup
+
+    @Test
+    void getFriendsNotInGroup_returns_empty_list_when_no_friends_available(){
+        Long userId = user.getId();
+        Long conversationId = conversation.getId();
+
+        when(friendRequestRepository.findFriendsNotInConversation(userId, conversationId)).thenReturn(List.of());
+
+        List<ParticipantDTO> result = conversationService.getFriendsNotInGroup(userId, conversationId);
+
+        assertTrue(result.isEmpty());
+
+        verify(friendRequestRepository).findFriendsNotInConversation(userId, conversationId);
+        verifyNoInteractions(conversationMapper);
+    }
+
+    @Test
+    void getFriendsNotInGroup_returns_mapped_friends_successfully(){
+        Long userId = user.getId();
+        Long conversationId = conversation.getId();
+
+        User third = new User();
+        third.setId(3L);
+
+        ParticipantDTO firstResponse = mock(ParticipantDTO.class);
+        ParticipantDTO secondResponse = mock(ParticipantDTO.class);
+
+        when(friendRequestRepository.findFriendsNotInConversation(userId, conversationId)).thenReturn(List.of(receiver, third));
+        when(conversationMapper.toParticipantDTO(receiver)).thenReturn(firstResponse);
+        when(conversationMapper.toParticipantDTO(third)).thenReturn(secondResponse);
+
+        List<ParticipantDTO> result = conversationService.getFriendsNotInGroup(userId, conversationId);
+
+        assertEquals(2, result.size());
+        assertSame(firstResponse, result.get(0));
+        assertSame(secondResponse, result.get(1));
+
+        verify(friendRequestRepository).findFriendsNotInConversation(userId, conversationId);
+        verify(conversationMapper).toParticipantDTO(receiver);
+        verify(conversationMapper).toParticipantDTO(third);
+    }
 }
