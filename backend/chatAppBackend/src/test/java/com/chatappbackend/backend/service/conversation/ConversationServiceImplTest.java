@@ -15,12 +15,19 @@ import com.chatappbackend.backend.service.blocked.BlockedUserService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.api.io.TempDir;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Captor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
+import org.springframework.mock.web.MockMultipartFile;
+import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.web.multipart.MultipartFile;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
@@ -61,6 +68,9 @@ public class ConversationServiceImplTest {
     private ArgumentCaptor<LocalDateTime> timeCaptor;
     @Captor
     private ArgumentCaptor<List<ConversationParticipant>> participantsCaptor;
+
+    @TempDir
+    private Path tempDir;
 
     @BeforeEach
     void setUp() {
@@ -656,6 +666,7 @@ public class ConversationServiceImplTest {
     }
 
     @Test
+    @SuppressWarnings("DataFlowIssue")
     void kickParticipant_removes_participant_successfully(){
         Long userId = user.getId();
         Long removeUserId = receiver.getId();
@@ -1260,5 +1271,221 @@ public class ConversationServiceImplTest {
         verify(conversationParticipantRepository).findByConversationIdAndUserId(conversationId, demoteUserId);
         verify(conversationParticipantRepository).findActiveParticipants(conversationId);
         verify(conversationParticipantRepository).save(target);
+    }
+
+    //Method: updateGroupDetails
+
+    @Test
+    void updateGroupDetails_throws_when_participant_not_found(){
+        Long userId = user.getId();
+        Long conversationId = conversation.getId();
+
+        when(conversationParticipantRepository.findByConversationIdAndUserId(conversationId, userId)).thenReturn(Optional.empty());
+
+        ResourceNotFoundException exception = assertThrows(ResourceNotFoundException.class, () -> conversationService.updateGroupDetails(conversationId, userId, "NewName", null));
+
+        assertEquals("Participant not found", exception.getMessage());
+
+        verifyNoInteractions(conversationRepository, messageRepository, conversationMapper);
+    }
+
+    @Test
+    void updateGroupDetails_throws_when_conversation_not_found(){
+        Long userId = user.getId();
+        Long conversationId = conversation.getId();
+
+        ConversationParticipant participant = new ConversationParticipant();
+
+        when(conversationParticipantRepository.findByConversationIdAndUserId(conversationId, userId)).thenReturn(Optional.of(participant));
+        when(conversationRepository.findById(conversationId)).thenReturn(Optional.empty());
+
+        ResourceNotFoundException exception = assertThrows(ResourceNotFoundException.class, () -> conversationService.updateGroupDetails(conversationId, userId, "NewName", null));
+
+        assertEquals("Conversation not found", exception.getMessage());
+
+        verify(conversationRepository, never()).save(any());
+        verifyNoInteractions(messageRepository, conversationMapper);
+    }
+
+    @Test
+    void updateGroupDetails_throws_when_user_has_left(){
+        conversation.setName("OldName");
+
+        Long userId = user.getId();
+        Long conversationId = conversation.getId();
+
+        ConversationParticipant participant = new ConversationParticipant();
+        participant.setLeftAt(LocalDateTime.now());
+
+        when(conversationParticipantRepository.findByConversationIdAndUserId(conversationId, userId)).thenReturn(Optional.of(participant));
+        when(conversationRepository.findById(conversationId)).thenReturn(Optional.of(conversation));
+
+        ForbiddenException exception = assertThrows(ForbiddenException.class, () -> conversationService.updateGroupDetails(conversationId, userId, "NewName", null));
+
+        assertEquals("You are not part of this conversation anymore", exception.getMessage());
+        assertEquals("OldName", conversation.getName());
+
+        verify(conversationRepository, never()).save(any());
+        verifyNoInteractions(messageRepository, conversationMapper);
+    }
+
+    @Test
+    void updateGroupDetails_keeps_details_when_nothing_provided(){
+        conversation.setName("OldName");
+        conversation.setGroupPicture("uploads/groupAvatars/old.png");
+
+        Long userId = user.getId();
+        Long conversationId = conversation.getId();
+
+        ConversationParticipant participant = new ConversationParticipant();
+        ConversationResponseDTO response = mock(ConversationResponseDTO.class);
+
+        when(conversationParticipantRepository.findByConversationIdAndUserId(conversationId, userId)).thenReturn(Optional.of(participant));
+        when(conversationRepository.findById(conversationId)).thenReturn(Optional.of(conversation));
+        when(conversationMapper.toConversationResponseDTO(conversation, List.of(), Optional.empty())).thenReturn(response);
+
+        ConversationResponseDTO result = conversationService.updateGroupDetails(conversationId, userId, null, null);
+
+        assertSame(response, result);
+        assertEquals("OldName", conversation.getName());
+        assertEquals("uploads/groupAvatars/old.png", conversation.getGroupPicture());
+
+        verify(conversationRepository).save(conversation);
+        verify(messageRepository).findTopByConversationIdOrderBySentAtDesc(conversationId);
+        verify(conversationMapper).toConversationResponseDTO(conversation, List.of(), Optional.empty());
+    }
+
+    @Test
+    void updateGroupDetails_updates_name_successfully(){
+        conversation.setName("OldName");
+        conversation.setGroupPicture("uploads/groupAvatars/old.png");
+
+        Long userId = user.getId();
+        Long conversationId = conversation.getId();
+
+        ConversationParticipant participant = new ConversationParticipant();
+        ConversationResponseDTO response = mock(ConversationResponseDTO.class);
+
+        when(conversationParticipantRepository.findByConversationIdAndUserId(conversationId, userId)).thenReturn(Optional.of(participant));
+        when(conversationRepository.findById(conversationId)).thenReturn(Optional.of(conversation));
+        when(conversationMapper.toConversationResponseDTO(conversation, List.of(), Optional.empty())).thenReturn(response);
+
+        ConversationResponseDTO result = conversationService.updateGroupDetails(conversationId, userId, "NewName", null);
+
+        assertSame(response, result);
+        assertEquals("NewName", conversation.getName());
+        assertEquals("uploads/groupAvatars/old.png", conversation.getGroupPicture());
+
+        verify(conversationRepository).save(conversation);
+        verify(messageRepository).findTopByConversationIdOrderBySentAtDesc(conversationId);
+        verify(conversationMapper).toConversationResponseDTO(conversation, List.of(), Optional.empty());
+    }
+
+    @Test
+    void updateGroupDetails_saves_picture_when_directory_does_not_exist(){
+        conversation.setName("OldName");
+
+        Long userId = user.getId();
+        Long conversationId = conversation.getId();
+
+        ReflectionTestUtils.setField(conversationService, "directoryName", tempDir + "/");
+
+        MockMultipartFile groupPicture = new MockMultipartFile("groupPicture", "picture.png", "image/png", "content".getBytes());
+        ConversationParticipant participant = new ConversationParticipant();
+        ConversationResponseDTO response = mock(ConversationResponseDTO.class);
+
+        when(conversationParticipantRepository.findByConversationIdAndUserId(conversationId, userId)).thenReturn(Optional.of(participant));
+        when(conversationRepository.findById(conversationId)).thenReturn(Optional.of(conversation));
+        when(conversationMapper.toConversationResponseDTO(conversation, List.of(), Optional.empty())).thenReturn(response);
+
+        ConversationResponseDTO result = conversationService.updateGroupDetails(conversationId, userId, null, groupPicture);
+
+        assertSame(response, result);
+        assertEquals("OldName", conversation.getName());
+        assertTrue(conversation.getGroupPicture().startsWith("uploads/groupAvatars/"));
+        assertTrue(conversation.getGroupPicture().endsWith(".png"));
+
+        String savedName = conversation.getGroupPicture().substring("uploads/groupAvatars/".length());
+
+        assertTrue(Files.exists(tempDir.resolve("groupAvatars").resolve(savedName)));
+
+        verify(conversationRepository).save(conversation);
+        verify(messageRepository).findTopByConversationIdOrderBySentAtDesc(conversationId);
+        verify(conversationMapper).toConversationResponseDTO(conversation, List.of(), Optional.empty());
+    }
+
+    @Test
+    void updateGroupDetails_saves_picture_and_name_when_directory_exists() throws IOException {
+        Long userId = user.getId();
+        Long conversationId = conversation.getId();
+
+        ReflectionTestUtils.setField(conversationService, "directoryName", tempDir + "/");
+        Files.createDirectories(tempDir.resolve("groupAvatars"));
+
+        MockMultipartFile groupPicture = new MockMultipartFile("groupPicture", "picture.png", "image/png", "content".getBytes());
+        ConversationParticipant participant = new ConversationParticipant();
+
+        when(conversationParticipantRepository.findByConversationIdAndUserId(conversationId, userId)).thenReturn(Optional.of(participant));
+        when(conversationRepository.findById(conversationId)).thenReturn(Optional.of(conversation));
+
+        conversationService.updateGroupDetails(conversationId, userId, "NewName", groupPicture);
+
+        assertEquals("NewName", conversation.getName());
+
+        String savedName = conversation.getGroupPicture().substring("uploads/groupAvatars/".length());
+
+        assertEquals("content", Files.readString(tempDir.resolve("groupAvatars").resolve(savedName)));
+
+        verify(conversationRepository).save(conversation);
+        verify(messageRepository).findTopByConversationIdOrderBySentAtDesc(conversationId);
+        verify(conversationMapper).toConversationResponseDTO(conversation, List.of(), Optional.empty());
+    }
+
+    @Test
+    void updateGroupDetails_removes_special_characters_from_extension(){
+        Long userId = user.getId();
+        Long conversationId = conversation.getId();
+
+        ReflectionTestUtils.setField(conversationService, "directoryName", tempDir + "/");
+
+        MockMultipartFile groupPicture = new MockMultipartFile("groupPicture", "picture.p$n g", "image/png", "content".getBytes());
+        ConversationParticipant participant = new ConversationParticipant();
+
+        when(conversationParticipantRepository.findByConversationIdAndUserId(conversationId, userId)).thenReturn(Optional.of(participant));
+        when(conversationRepository.findById(conversationId)).thenReturn(Optional.of(conversation));
+
+        conversationService.updateGroupDetails(conversationId, userId, null, groupPicture);
+
+        assertTrue(conversation.getGroupPicture().endsWith(".png"));
+
+        verify(conversationRepository).save(conversation);
+        verify(messageRepository).findTopByConversationIdOrderBySentAtDesc(conversationId);
+        verify(conversationMapper).toConversationResponseDTO(conversation, List.of(), Optional.empty());
+    }
+
+    @Test
+    void updateGroupDetails_throws_when_file_save_fails() throws IOException {
+        conversation.setGroupPicture("uploads/groupAvatars/old.png");
+
+        Long userId = user.getId();
+        Long conversationId = conversation.getId();
+
+        ReflectionTestUtils.setField(conversationService, "directoryName", tempDir + "/");
+
+        MultipartFile groupPicture = mock(MultipartFile.class);
+        ConversationParticipant participant = new ConversationParticipant();
+
+        when(groupPicture.getOriginalFilename()).thenReturn("picture.png");
+        when(groupPicture.getInputStream()).thenThrow(new IOException("read error"));
+        when(conversationParticipantRepository.findByConversationIdAndUserId(conversationId, userId)).thenReturn(Optional.of(participant));
+        when(conversationRepository.findById(conversationId)).thenReturn(Optional.of(conversation));
+
+        BadRequestException exception = assertThrows(BadRequestException.class, () -> conversationService.updateGroupDetails(conversationId, userId, "NewName", groupPicture));
+
+        assertEquals("Failed to save file", exception.getMessage());
+        assertEquals("uploads/groupAvatars/old.png", conversation.getGroupPicture());
+
+        verify(conversationRepository, never()).save(any());
+        verifyNoInteractions(messageRepository, conversationMapper);
     }
 }
