@@ -1014,4 +1014,111 @@ public class ConversationServiceImplTest {
         verify(conversationParticipantRepository).save(existingParticipant);
         verify(conversationMapper).toParticipantDTO(receiver);
     }
+
+    //Method: promoteUserToAdmin
+
+    @Test
+    void promoteUserToAdmin_throws_when_caller_not_participant(){
+        Long userId = user.getId();
+        Long promoteUserId = receiver.getId();
+        Long conversationId = conversation.getId();
+
+        when(conversationParticipantRepository.findByConversationIdAndUserId(conversationId, userId)).thenReturn(Optional.empty());
+
+        ResourceNotFoundException exception = assertThrows(ResourceNotFoundException.class, () -> conversationService.promoteUserToAdmin(userId, promoteUserId, conversationId));
+
+        assertEquals("Participant not found", exception.getMessage());
+
+        verify(conversationParticipantRepository, never()).findByConversationIdAndUserId(conversationId, promoteUserId);
+        verify(conversationParticipantRepository, never()).save(any());
+    }
+
+    @Test
+    void promoteUserToAdmin_throws_when_target_not_participant(){
+        Long userId = user.getId();
+        Long promoteUserId = receiver.getId();
+        Long conversationId = conversation.getId();
+
+        ConversationParticipant caller = new ConversationParticipant();
+        caller.setAdmin(true);
+
+        when(conversationParticipantRepository.findByConversationIdAndUserId(conversationId, userId)).thenReturn(Optional.of(caller));
+        when(conversationParticipantRepository.findByConversationIdAndUserId(conversationId, promoteUserId)).thenReturn(Optional.empty());
+
+        ResourceNotFoundException exception = assertThrows(ResourceNotFoundException.class, () -> conversationService.promoteUserToAdmin(userId, promoteUserId, conversationId));
+
+        assertEquals("Participant not found", exception.getMessage());
+
+        verify(conversationParticipantRepository, never()).save(any());
+    }
+
+    @Test
+    void promoteUserToAdmin_throws_when_caller_not_admin(){
+        Long userId = user.getId();
+        Long promoteUserId = receiver.getId();
+        Long conversationId = conversation.getId();
+
+        ConversationParticipant caller = new ConversationParticipant();
+        caller.setAdmin(false);
+
+        ConversationParticipant target = new ConversationParticipant();
+        target.setUser(receiver);
+
+        when(conversationParticipantRepository.findByConversationIdAndUserId(conversationId, userId)).thenReturn(Optional.of(caller));
+        when(conversationParticipantRepository.findByConversationIdAndUserId(conversationId, promoteUserId)).thenReturn(Optional.of(target));
+
+        ForbiddenException exception = assertThrows(ForbiddenException.class, () -> conversationService.promoteUserToAdmin(userId, promoteUserId, conversationId));
+
+        assertEquals("You are not an admin", exception.getMessage());
+
+        verify(conversationParticipantRepository, never()).save(any());
+    }
+
+    @Test
+    void promoteUserToAdmin_throws_when_target_already_admin(){
+        Long userId = user.getId();
+        Long promoteUserId = receiver.getId();
+        Long conversationId = conversation.getId();
+
+        ConversationParticipant caller = new ConversationParticipant();
+        caller.setAdmin(true);
+
+        ConversationParticipant target = new ConversationParticipant();
+        target.setUser(receiver);
+        target.setAdmin(true);
+
+        when(conversationParticipantRepository.findByConversationIdAndUserId(conversationId, userId)).thenReturn(Optional.of(caller));
+        when(conversationParticipantRepository.findByConversationIdAndUserId(conversationId, promoteUserId)).thenReturn(Optional.of(target));
+
+        BadRequestException exception = assertThrows(BadRequestException.class, () -> conversationService.promoteUserToAdmin(userId, promoteUserId, conversationId));
+
+        assertEquals("Participant is already an admin", exception.getMessage());
+
+        verify(conversationParticipantRepository, never()).save(any());
+    }
+
+    @Test
+    void promoteUserToAdmin_promotes_participant_successfully(){
+        Long userId = user.getId();
+        Long promoteUserId = receiver.getId();
+        Long conversationId = conversation.getId();
+
+        ConversationParticipant caller = new ConversationParticipant();
+        caller.setAdmin(true);
+
+        ConversationParticipant target = new ConversationParticipant();
+        target.setUser(receiver);
+        target.setAdmin(false);
+
+        when(conversationParticipantRepository.findByConversationIdAndUserId(conversationId, userId)).thenReturn(Optional.of(caller));
+        when(conversationParticipantRepository.findByConversationIdAndUserId(conversationId, promoteUserId)).thenReturn(Optional.of(target));
+
+        conversationService.promoteUserToAdmin(userId, promoteUserId, conversationId);
+
+        assertTrue(target.isAdmin());
+
+        verify(conversationParticipantRepository).findByConversationIdAndUserId(conversationId, userId);
+        verify(conversationParticipantRepository).findByConversationIdAndUserId(conversationId, promoteUserId);
+        verify(conversationParticipantRepository).save(target);
+    }
 }
