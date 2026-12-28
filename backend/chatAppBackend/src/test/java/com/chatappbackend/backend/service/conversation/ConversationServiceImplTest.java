@@ -1579,4 +1579,95 @@ public class ConversationServiceImplTest {
         verify(conversationMapper).toParticipantDTO(receiver);
         verify(conversationMapper).toParticipantDTO(third);
     }
+
+    //Method: allowParticipantsInvite
+
+    @Test
+    void allowParticipantsInvite_throws_when_participant_not_found(){
+        Long userId = user.getId();
+        Long conversationId = conversation.getId();
+
+        when(conversationParticipantRepository.findByConversationIdAndUserId(conversationId, userId)).thenReturn(Optional.empty());
+
+        ResourceNotFoundException exception = assertThrows(ResourceNotFoundException.class, () -> conversationService.allowParticipantsInvite(conversationId, userId, true));
+
+        assertEquals("Participant not found", exception.getMessage());
+
+        verifyNoInteractions(conversationRepository);
+    }
+
+    @Test
+    void allowParticipantsInvite_throws_when_conversation_not_found(){
+        Long userId = user.getId();
+        Long conversationId = conversation.getId();
+
+        ConversationParticipant participant = new ConversationParticipant();
+
+        when(conversationParticipantRepository.findByConversationIdAndUserId(conversationId, userId)).thenReturn(Optional.of(participant));
+        when(conversationRepository.findById(conversationId)).thenReturn(Optional.empty());
+
+        ResourceNotFoundException exception = assertThrows(ResourceNotFoundException.class, () -> conversationService.allowParticipantsInvite(conversationId, userId, true));
+
+        assertEquals("Conversation not found", exception.getMessage());
+
+        verify(conversationRepository, never()).save(any());
+    }
+
+    @Test
+    void allowParticipantsInvite_throws_when_user_not_admin(){
+        Long userId = user.getId();
+        Long conversationId = conversation.getId();
+
+        ConversationParticipant participant = new ConversationParticipant();
+        participant.setAdmin(false);
+
+        when(conversationParticipantRepository.findByConversationIdAndUserId(conversationId, userId)).thenReturn(Optional.of(participant));
+        when(conversationRepository.findById(conversationId)).thenReturn(Optional.of(conversation));
+
+        ForbiddenException exception = assertThrows(ForbiddenException.class, () -> conversationService.allowParticipantsInvite(conversationId, userId, true));
+
+        assertEquals("You are not an admin", exception.getMessage());
+
+        verify(conversationRepository, never()).save(any());
+    }
+
+    @Test
+    void allowParticipantsInvite_enables_invites_successfully(){
+        conversation.setAllowParticipantsInvite(false);
+
+        Long userId = user.getId();
+        Long conversationId = conversation.getId();
+
+        ConversationParticipant participant = new ConversationParticipant();
+        participant.setAdmin(true);
+
+        when(conversationParticipantRepository.findByConversationIdAndUserId(conversationId, userId)).thenReturn(Optional.of(participant));
+        when(conversationRepository.findById(conversationId)).thenReturn(Optional.of(conversation));
+
+        conversationService.allowParticipantsInvite(conversationId, userId, true);
+
+        assertTrue(conversation.isAllowParticipantsInvite());
+
+        verify(conversationRepository).save(conversation);
+    }
+
+    @Test
+    void allowParticipantsInvite_disables_invites_successfully(){
+        conversation.setAllowParticipantsInvite(true);
+
+        Long userId = user.getId();
+        Long conversationId = conversation.getId();
+
+        ConversationParticipant participant = new ConversationParticipant();
+        participant.setAdmin(true);
+
+        when(conversationParticipantRepository.findByConversationIdAndUserId(conversationId, userId)).thenReturn(Optional.of(participant));
+        when(conversationRepository.findById(conversationId)).thenReturn(Optional.of(conversation));
+
+        conversationService.allowParticipantsInvite(conversationId, userId, false);
+
+        assertFalse(conversation.isAllowParticipantsInvite());
+
+        verify(conversationRepository).save(conversation);
+    }
 }
