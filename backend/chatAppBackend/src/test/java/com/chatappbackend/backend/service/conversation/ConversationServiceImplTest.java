@@ -705,4 +705,119 @@ public class ConversationServiceImplTest {
         verify(conversationParticipantRepository, never()).findActiveParticipants(any());
         verifyNoInteractions(messagingTemplate);
     }
+
+    //Method: removeParticipant
+
+    @Test
+    void removeParticipant_throws_when_participant_not_found(){
+        Long userId = user.getId();
+        Long conversationId = conversation.getId();
+
+        when(conversationParticipantRepository.findByConversationIdAndUserId(conversationId, userId)).thenReturn(Optional.empty());
+
+        ResourceNotFoundException exception = assertThrows(ResourceNotFoundException.class, () -> conversationService.removeParticipant(userId, conversationId));
+
+        assertEquals("Participant not found", exception.getMessage());
+
+        verify(conversationParticipantRepository, never()).save(any());
+        verify(conversationParticipantRepository, never()).findActiveParticipants(any());
+    }
+
+    @Test
+    void removeParticipant_removes_non_admin_successfully(){
+        Long userId = user.getId();
+        Long conversationId = conversation.getId();
+
+        ConversationParticipant participant = new ConversationParticipant();
+        participant.setAdmin(false);
+
+        when(conversationParticipantRepository.findByConversationIdAndUserId(conversationId, userId)).thenReturn(Optional.of(participant));
+
+        conversationService.removeParticipant(userId, conversationId);
+
+        assertNotNull(participant.getLeftAt());
+
+        verify(conversationParticipantRepository).save(participant);
+        verify(conversationParticipantRepository, never()).findActiveParticipants(any());
+    }
+
+    @Test
+    void removeParticipant_removes_admin_when_no_active_participants_remain(){
+        Long userId = user.getId();
+        Long conversationId = conversation.getId();
+
+        ConversationParticipant participant = new ConversationParticipant();
+        participant.setAdmin(true);
+
+        when(conversationParticipantRepository.findByConversationIdAndUserId(conversationId, userId)).thenReturn(Optional.of(participant));
+        when(conversationParticipantRepository.findActiveParticipants(conversationId)).thenReturn(List.of());
+
+        conversationService.removeParticipant(userId, conversationId);
+
+        assertNotNull(participant.getLeftAt());
+
+        verify(conversationParticipantRepository).findActiveParticipants(conversationId);
+        verify(conversationParticipantRepository).save(participant);
+        verify(conversationParticipantRepository, times(1)).save(any());
+    }
+
+    @Test
+    void removeParticipant_removes_admin_when_another_admin_remains(){
+        Long userId = user.getId();
+        Long conversationId = conversation.getId();
+
+        ConversationParticipant participant = new ConversationParticipant();
+        participant.setAdmin(true);
+
+        ConversationParticipant otherAdmin = new ConversationParticipant();
+        otherAdmin.setUser(receiver);
+        otherAdmin.setAdmin(true);
+
+        when(conversationParticipantRepository.findByConversationIdAndUserId(conversationId, userId)).thenReturn(Optional.of(participant));
+        when(conversationParticipantRepository.findActiveParticipants(conversationId)).thenReturn(List.of(otherAdmin));
+
+        conversationService.removeParticipant(userId, conversationId);
+
+        assertNotNull(participant.getLeftAt());
+
+        verify(conversationParticipantRepository).findActiveParticipants(conversationId);
+        verify(conversationParticipantRepository).save(participant);
+        verify(conversationParticipantRepository, times(1)).save(any());
+    }
+
+    @Test
+    void removeParticipant_promotes_new_admin_when_no_admin_remains(){
+        Long userId = user.getId();
+        Long conversationId = conversation.getId();
+
+        ConversationParticipant participant = new ConversationParticipant();
+        participant.setUser(user);
+        participant.setAdmin(true);
+
+        ConversationParticipant firstMember = new ConversationParticipant();
+        firstMember.setUser(receiver);
+        firstMember.setAdmin(false);
+
+        User third = new User();
+        third.setId(3L);
+
+        ConversationParticipant secondMember = new ConversationParticipant();
+        secondMember.setUser(third);
+        secondMember.setAdmin(false);
+
+        when(conversationParticipantRepository.findByConversationIdAndUserId(conversationId, userId)).thenReturn(Optional.of(participant));
+        when(conversationParticipantRepository.findActiveParticipants(conversationId)).thenReturn(List.of(firstMember, secondMember));
+
+        conversationService.removeParticipant(userId, conversationId);
+
+        assertNotNull(participant.getLeftAt());
+        assertTrue(firstMember.isAdmin() ^ secondMember.isAdmin());
+
+        ConversationParticipant chosenAdmin = firstMember.isAdmin() ? firstMember : secondMember;
+
+        verify(conversationParticipantRepository).findActiveParticipants(conversationId);
+        verify(conversationParticipantRepository).save(participant);
+        verify(conversationParticipantRepository).save(chosenAdmin);
+        verify(conversationParticipantRepository, times(2)).save(any());
+    }
 }
