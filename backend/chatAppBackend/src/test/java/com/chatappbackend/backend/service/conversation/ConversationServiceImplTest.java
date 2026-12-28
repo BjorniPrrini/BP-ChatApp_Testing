@@ -683,4 +683,26 @@ public class ConversationServiceImplTest {
         verify(conversationParticipantRepository, never()).findActiveParticipants(any());
         verify(messagingTemplate).convertAndSend(eq("/queue/user." + removeUserId), refEq(new ConversationMembershipEventDTO("KICKED", conversationId)));
     }
+
+    //Method: leaveGroup
+
+    @Test
+    void leaveGroup_removes_user_successfully(){
+        Long userId = user.getId();
+        Long conversationId = conversation.getId();
+
+        ConversationParticipant participant = new ConversationParticipant();
+        participant.setAdmin(false);
+
+        when(conversationParticipantRepository.findByConversationIdAndUserId(conversationId, userId)).thenReturn(Optional.of(participant));
+
+        conversationService.leaveGroup(userId, conversationId);
+
+        assertNotNull(participant.getLeftAt());
+
+        verify(conversationParticipantRepository).findByConversationIdAndUserId(conversationId, userId);
+        verify(conversationParticipantRepository).save(participant);
+        verify(conversationParticipantRepository, never()).findActiveParticipants(any());
+        verifyNoInteractions(messagingTemplate);
+    }
 }
