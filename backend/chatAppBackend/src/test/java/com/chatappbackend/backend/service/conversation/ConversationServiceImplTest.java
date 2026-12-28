@@ -1488,4 +1488,52 @@ public class ConversationServiceImplTest {
         verify(conversationRepository, never()).save(any());
         verifyNoInteractions(messageRepository, conversationMapper);
     }
+
+    //Method: isAdmin
+
+    @Test
+    void isAdmin_throws_when_participant_not_found(){
+        Long userId = user.getId();
+        Long conversationId = conversation.getId();
+
+        when(conversationParticipantRepository.findByConversationIdAndUserId(conversationId, userId)).thenReturn(Optional.empty());
+
+        ResourceNotFoundException exception = assertThrows(ResourceNotFoundException.class, () -> conversationService.isAdmin(userId, conversationId));
+
+        assertEquals("Participant not found", exception.getMessage());
+    }
+
+    @Test
+    void isAdmin_returns_true_when_user_is_admin(){
+        Long userId = user.getId();
+        Long conversationId = conversation.getId();
+
+        ConversationParticipant participant = new ConversationParticipant();
+        participant.setAdmin(true);
+
+        when(conversationParticipantRepository.findByConversationIdAndUserId(conversationId, userId)).thenReturn(Optional.of(participant));
+
+        Boolean result = conversationService.isAdmin(userId, conversationId);
+
+        assertTrue(result);
+
+        verify(conversationParticipantRepository).findByConversationIdAndUserId(conversationId, userId);
+    }
+
+    @Test
+    void isAdmin_returns_false_when_user_is_not_admin(){
+        Long userId = user.getId();
+        Long conversationId = conversation.getId();
+
+        ConversationParticipant participant = new ConversationParticipant();
+        participant.setAdmin(false);
+
+        when(conversationParticipantRepository.findByConversationIdAndUserId(conversationId, userId)).thenReturn(Optional.of(participant));
+
+        Boolean result = conversationService.isAdmin(userId, conversationId);
+
+        assertFalse(result);
+
+        verify(conversationParticipantRepository).findByConversationIdAndUserId(conversationId, userId);
+    }
 }
