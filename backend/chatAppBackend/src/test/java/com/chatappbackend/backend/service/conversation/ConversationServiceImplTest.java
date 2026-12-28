@@ -1,5 +1,6 @@
 package com.chatappbackend.backend.service.conversation;
 
+import com.chatappbackend.backend.dto.conversation.ConversationMembershipEventDTO;
 import com.chatappbackend.backend.dto.conversation.ConversationRequestDTO;
 import com.chatappbackend.backend.dto.conversation.ConversationResponseDTO;
 import com.chatappbackend.backend.dto.conversation.GroupConversationRequestDTO;
@@ -596,5 +597,90 @@ public class ConversationServiceImplTest {
         groupRequest.setParticipants(participants);
 
         return groupRequest;
+    }
+
+    //Method: kickParticipant
+
+    @Test
+    void kickParticipant_throws_when_caller_not_participant(){
+        Long userId = user.getId();
+        Long removeUserId = receiver.getId();
+        Long conversationId = conversation.getId();
+
+        when(conversationParticipantRepository.findByConversationIdAndUserId(conversationId, userId)).thenReturn(Optional.empty());
+
+        ResourceNotFoundException exception = assertThrows(ResourceNotFoundException.class, () -> conversationService.kickParticipant(userId, removeUserId, conversationId));
+
+        assertEquals("Participant not found", exception.getMessage());
+
+        verify(conversationParticipantRepository, never()).findByConversationIdAndUserId(conversationId, removeUserId);
+        verify(conversationParticipantRepository, never()).save(any());
+        verifyNoInteractions(messagingTemplate);
+    }
+
+    @Test
+    void kickParticipant_throws_when_caller_not_admin(){
+        Long userId = user.getId();
+        Long removeUserId = receiver.getId();
+        Long conversationId = conversation.getId();
+
+        ConversationParticipant caller = new ConversationParticipant();
+        caller.setAdmin(false);
+
+        when(conversationParticipantRepository.findByConversationIdAndUserId(conversationId, userId)).thenReturn(Optional.of(caller));
+
+        ForbiddenException exception = assertThrows(ForbiddenException.class, () -> conversationService.kickParticipant(userId, removeUserId, conversationId));
+
+        assertEquals("You aren't an admin in this conversation", exception.getMessage());
+
+        verify(conversationParticipantRepository, never()).findByConversationIdAndUserId(conversationId, removeUserId);
+        verify(conversationParticipantRepository, never()).save(any());
+        verifyNoInteractions(messagingTemplate);
+    }
+
+    @Test
+    void kickParticipant_throws_when_participant_to_remove_not_found(){
+        Long userId = user.getId();
+        Long removeUserId = receiver.getId();
+        Long conversationId = conversation.getId();
+
+        ConversationParticipant caller = new ConversationParticipant();
+        caller.setAdmin(true);
+
+        when(conversationParticipantRepository.findByConversationIdAndUserId(conversationId, userId)).thenReturn(Optional.of(caller));
+        when(conversationParticipantRepository.findByConversationIdAndUserId(conversationId, removeUserId)).thenReturn(Optional.empty());
+
+        ResourceNotFoundException exception = assertThrows(ResourceNotFoundException.class, () -> conversationService.kickParticipant(userId, removeUserId, conversationId));
+
+        assertEquals("Participant not found", exception.getMessage());
+
+        verify(conversationParticipantRepository, never()).save(any());
+        verifyNoInteractions(messagingTemplate);
+    }
+
+    @Test
+    void kickParticipant_removes_participant_successfully(){
+        Long userId = user.getId();
+        Long removeUserId = receiver.getId();
+        Long conversationId = conversation.getId();
+
+        ConversationParticipant caller = new ConversationParticipant();
+        caller.setAdmin(true);
+
+        ConversationParticipant participantToRemove = new ConversationParticipant();
+        participantToRemove.setAdmin(false);
+
+        when(conversationParticipantRepository.findByConversationIdAndUserId(conversationId, userId)).thenReturn(Optional.of(caller));
+        when(conversationParticipantRepository.findByConversationIdAndUserId(conversationId, removeUserId)).thenReturn(Optional.of(participantToRemove));
+
+        conversationService.kickParticipant(userId, removeUserId, conversationId);
+
+        assertNotNull(participantToRemove.getLeftAt());
+
+        verify(conversationParticipantRepository).findByConversationIdAndUserId(conversationId, userId);
+        verify(conversationParticipantRepository).findByConversationIdAndUserId(conversationId, removeUserId);
+        verify(conversationParticipantRepository).save(participantToRemove);
+        verify(conversationParticipantRepository, never()).findActiveParticipants(any());
+        verify(messagingTemplate).convertAndSend(eq("/queue/user." + removeUserId), refEq(new ConversationMembershipEventDTO("KICKED", conversationId)));
     }
 }
